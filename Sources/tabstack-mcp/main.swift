@@ -35,7 +35,7 @@ let tools: [[String: Any]] = [
      "annotations": ["readOnlyHint": true],
      "inputSchema": schema([:])],
     ["name": "list_windows",
-     "description": "List windows currently open on this Mac, grouped by app, with their windowID and title and which workspaces already contain them. Use the windowID with add_window.",
+     "description": "List windows currently open on this Mac, grouped by app, with their windowID and title and which workspaces already contain them. A Chrome window holding a Claude Code session's Claude in Chrome tab group carries `claudeInChrome` (sessionID, sessionTitle); TabStack adds such a window to the current workspace by itself when it is in no workspace yet. Use the windowID with add_window.",
      "annotations": ["readOnlyHint": true],
      "inputSchema": schema(["app": ["type": "string", "description": "Only apps whose name or bundle id contains this text."]])],
     ["name": "list_browser_profiles",
@@ -79,7 +79,7 @@ let tools: [[String: Any]] = [
         "switch": ["type": "boolean", "description": "Switch to the workspace and show the window (default true)."],
      ], required: ["workspace", "app"])],
     ["name": "add_window",
-     "description": "Add an already-open window (windowID from list_windows) to a workspace.",
+     "description": "Add an already-open window (windowID from list_windows) to a workspace. A window holding a Claude in Chrome tab group is shared with the workspace that already has it, and leaves this workspace again when the group closes.",
      "inputSchema": schema([
         "workspace": wsRef,
         "windowID": ["type": "integer"],
