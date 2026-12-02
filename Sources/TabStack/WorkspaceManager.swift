@@ -26,6 +26,9 @@ struct AppTab: Identifiable, Codable, Equatable {
     /// The window is also a tab in other workspaces (a chat app you want everywhere). Such
     /// tabs may re-bind to the same window after a restart instead of competing for it.
     var shared: Bool?
+    /// Added because Claude in Chrome keeps this Claude Code session's tab group in the
+    /// window (local_…); the tab goes away once the group does.
+    var agentSession: String?
 
     init(bundleID: String, name: String, title: String? = nil, windowID: CGWindowID? = nil) {
         self.id = UUID()
@@ -35,7 +38,7 @@ struct AppTab: Identifiable, Codable, Equatable {
         self.windowID = windowID
     }
 
-    enum CodingKeys: String, CodingKey { case id, bundleID, name, customName, title, windowID, reopen, pairedWith, shared }
+    enum CodingKeys: String, CodingKey { case id, bundleID, name, customName, title, windowID, reopen, pairedWith, shared, agentSession }
 
     /// Also reads tabs saved by the app-level version (no id / window fields).
     init(from decoder: Decoder) throws {
@@ -49,6 +52,7 @@ struct AppTab: Identifiable, Codable, Equatable {
         reopen = try c.decodeIfPresent(Reopen.self, forKey: .reopen)
         pairedWith = try c.decodeIfPresent(UUID.self, forKey: .pairedWith)
         shared = try c.decodeIfPresent(Bool.self, forKey: .shared)
+        agentSession = try c.decodeIfPresent(String.self, forKey: .agentSession)
     }
 
     /// Identity is the tab, not its changing title.
@@ -1950,6 +1954,7 @@ final class WorkspaceManager: ObservableObject {
         windowOwners = AX.existingWindowOwners()
         let ids = Set(windowOwners.keys)
         if ids != liveWindowIDs { liveWindowIDs = ids }
+        pruneAgentTabs()
     }
 
     /// Keeps titles of the current workspace's windows fresh (a browser window's title
@@ -1990,6 +1995,7 @@ final class WorkspaceManager: ObservableObject {
         refreshTitles()
         recheckFocus()
         if tickCount % 5 == 1 { captureRecipes() }
+        if tickCount % 2 == 0 { scanAgentGroups() }
         let b = AX.dockBadges()
         if b != badges { badges = b }
     }
@@ -2389,6 +2395,11 @@ final class WorkspaceManager: ObservableObject {
             if let app = self.runningApp(bundleID),
                let axFront = AX.focusedWindow(pid: app.processIdentifier), let wid = AX.windowID(axFront),
                here.contains(where: { $0.windowID == wid }) { return }
+            // Claude in Chrome's own tab: moving it (a new tab with the same address) would
+            // take it out of the group the agent works in.
+            if bundleID == ChromeAgent.bundleID, let app = self.runningApp(bundleID),
+               let axFront = AX.focusedWindow(pid: app.processIdentifier),
+               ChromeAgent.activeTabIsAgents(window: axFront) { return }
             let windows = self.runningApp(bundleID).map { AX.windows(pid: $0.processIdentifier) } ?? []
             func scripted(_ tab: AppTab) -> BrowserLinks.Window? {
                 guard let w = windows.first(where: { AX.windowID($0) == tab.windowID }) else { return nil }
@@ -2410,6 +2421,114 @@ final class WorkspaceManager: ObservableObject {
                 }) { [weak self] _ in self?.snapshotBrowsers() }
             }
         }
+    }
+
+    // MARK: Claude in Chrome
+
+    /// Windows holding a Claude Code session's Claude in Chrome tab group (last scan).
+    @Published private(set) var agentGroups: [CGWindowID: ChromeAgent.Group] = [:]
+    /// Groups already handled ("window|session"): a window is adopted once, and not again
+    /// after the user removed its tab.
+    private var agentSeen: Set<String> = []
+    /// Scans in a row that read an agent tab's window without finding a group in it.
+    private var agentMisses: [UUID: Int] = [:]
+
+    /// Finds the windows Claude in Chrome works in. One that is no workspace's window yet
+    /// joins the current workspace (without coming forward); one that is another
+    /// workspace's window is offered in the sidebar. Tabs added for a group leave once the
+    /// group is gone.
+    func scanAgentGroups() {
+        guard AX.isTrusted else { return }
+        let scan = ChromeAgent.scan()
+        if scan.groups != agentGroups { agentGroups = scan.groups }
+        refreshLiveWindows()
+
+        for g in scan.groups.values.sorted(by: { $0.windowID < $1.windowID }) {
+            guard agentSeen.insert("\(g.windowID)|\(g.sessionID)").inserted,
+                  !allTabs.contains(where: { $0.windowID == g.windowID }),
+                  let app = runningApp(ChromeAgent.bundleID) else { continue }
+            let title = AX.windowsIncludingHidden(pid: app.processIdentifier)
+                .first { AX.windowID($0) == g.windowID }.map(AX.title) ?? ""
+            var tab = AppTab(bundleID: ChromeAgent.bundleID, name: app.localizedName ?? "Google Chrome",
+                             title: title, windowID: g.windowID)
+            tab.agentSession = g.sessionID
+            updateCurrent { $0.tabs.append(tab) }
+            liveWindowIDs.insert(g.windowID)
+            windowOwners[g.windowID] = ChromeAgent.bundleID
+            syncWatcher()
+            debugLog("Claude in Chrome: window \(g.windowID) (\(g.sessionTitle)) joined \(currentWorkspace.name)")
+        }
+
+        // A group counts as gone after two scans in a row read its window without it (a
+        // tab strip can be mid-redraw); a closed window is handled by pruneAgentTabs.
+        for ws in workspaces {
+            for tab in ws.tabs where tab.agentSession != nil {
+                guard let wid = tab.windowID, scan.read.contains(wid) else { continue }
+                if scan.groups[wid] != nil { agentMisses[tab.id] = nil; continue }
+                let misses = (agentMisses[tab.id] ?? 0) + 1
+                agentMisses[tab.id] = misses
+                if misses >= 2 { removeAgentTab(tab, from: ws.id, why: "group closed") }
+            }
+        }
+        // Forget handled groups that are gone, so the same session coming back is new.
+        agentSeen = agentSeen.filter { key in
+            guard let wid = key.split(separator: "|").first.flatMap({ CGWindowID($0) }) else { return false }
+            if scan.groups[wid] != nil { return true }
+            return !scan.read.contains(wid) && liveWindowIDs.contains(wid)
+        }
+    }
+
+    /// Drops agent tabs whose window closed, before anything could bind them to another
+    /// window (an unbound tab takes the next window of its app that gets focus).
+    private func pruneAgentTabs() {
+        guard !windowOwners.isEmpty else { return }
+        for ws in workspaces {
+            for tab in ws.tabs where tab.agentSession != nil && !isBound(tab) {
+                removeAgentTab(tab, from: ws.id, why: "window closed")
+            }
+        }
+    }
+
+    private func removeAgentTab(_ tab: AppTab, from workspaceID: UUID, why: String) {
+        agentMisses[tab.id] = nil
+        removeTab(tab.id, from: workspaceID)
+        debugLog("Claude in Chrome: removed tab for window \(tab.windowID.map(String.init) ?? "-") (\(why))")
+        // Shared only for this: the other workspace's tab is on its own again.
+        if let wid = tab.windowID {
+            let rest = allTabs.filter { $0.windowID == wid }
+            if rest.count == 1, let only = rest.first, only.shared == true { updateTab(only.id) { $0.shared = nil } }
+        }
+    }
+
+    /// Claude in Chrome groups in windows that are other workspaces' tabs but not this
+    /// workspace's, with the tab to share.
+    func agentGroupsElsewhere(than workspaceID: UUID) -> [(group: ChromeAgent.Group, tab: AppTab, workspace: Workspace)] {
+        let others = windowsInOtherWorkspaces(than: workspaceID)
+        return agentGroups.values.sorted { $0.windowID < $1.windowID }.compactMap { g in
+            others.first { $0.tab.windowID == g.windowID }.map { (g, $0.tab, $0.workspace) }
+        }
+    }
+
+    /// Shows the window Claude in Chrome works in also in `workspaceID`, until its group
+    /// closes.
+    /// Returns false when the window holds no such group (or is already a tab there).
+    @discardableResult
+    func adoptAgentWindow(_ windowID: CGWindowID, into workspaceID: UUID) -> Bool {
+        guard let g = agentGroups[windowID],
+              let ws = workspaces.first(where: { $0.id == workspaceID }),
+              !ws.tabs.contains(where: { $0.windowID == windowID }) else { return false }
+        agentSeen.insert("\(windowID)|\(g.sessionID)")
+        if let other = windowsInOtherWorkspaces(than: workspaceID).first(where: { $0.tab.windowID == windowID }) {
+            shareWindow(of: other.tab, into: workspaceID)
+        } else if let app = runningApp(ChromeAgent.bundleID) {
+            let title = AX.windowsIncludingHidden(pid: app.processIdentifier)
+                .first { AX.windowID($0) == windowID }.map(AX.title) ?? ""
+            addWindow(windowID, title: title, of: app, to: workspaceID)
+        }
+        guard let added = workspaces.first(where: { $0.id == workspaceID })?.tabs.first(where: { $0.windowID == windowID })
+        else { return false }
+        updateTab(added.id) { $0.agentSession = g.sessionID }
+        return true
     }
 
     // MARK: Claude sessions

@@ -107,6 +107,12 @@ struct SidebarView: View {
                     .transition(reduceMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity))
                     .highPriorityGesture(reorderGesture(tab))
             }
+            if let workspaceID {
+                ForEach(manager.agentGroupsElsewhere(than: workspaceID), id: \.group.windowID) { item in
+                    AgentWindowOffer(manager: manager, group: item.group, owner: item.workspace, into: workspaceID)
+                        .transition(.opacity)
+                }
+            }
             AddMenu(manager: manager)
         }
         .padding(.vertical, 4)
@@ -352,6 +358,9 @@ struct TabButton: View {
                         .transition(.scale(scale: 0.3, anchor: .center).combined(with: .opacity))
                 }
             }
+            .overlay(alignment: .bottomTrailing) {
+                if agentGroup != nil { AgentMark().offset(x: 1, y: 1).transition(.opacity) }
+            }
             .overlay(alignment: .leading) {
                 if selected {
                     Capsule().fill(Color.accentColor)
@@ -413,6 +422,11 @@ struct TabButton: View {
         }
     }
 
+    /// Claude in Chrome's tab group in this tab's window (or its partner's).
+    private var agentGroup: ChromeAgent.Group? {
+        [tab.windowID, partner?.windowID].compactMap { $0 }.lazy.compactMap { manager.agentGroups[$0] }.first
+    }
+
     /// The other half when this tab is a side-by-side pair.
     private var partner: AppTab? { manager.partner(of: tab) }
 
@@ -454,8 +468,50 @@ struct TabButton: View {
             if manager.isRestorable(tab) { text += "（窗口未打开，点击恢复）" }
             else if manager.runningIDs.contains(tab.bundleID) && tab.windowID != nil { text += "（窗口已关闭，点击重新绑定）" }
         }
+        if let g = agentGroup { text += "\nClaude in Chrome 正在这个窗口里操作：\(g.sessionTitle)" }
         if index < 9 { text += "   ⌥⌘\(index + 1)" }
         return text
+    }
+}
+
+/// Small mark on a tab whose window holds a Claude in Chrome tab group.
+struct AgentMark: View {
+    var body: some View {
+        Image(systemName: "sparkle")
+            .font(.system(size: 7, weight: .bold))
+            .foregroundColor(.white)
+            .frame(width: 13, height: 13)
+            .background(Circle().fill(Color(red: 0.85, green: 0.47, blue: 0.34)))
+            .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 1.5))
+    }
+}
+
+/// Another workspace's Chrome window in which Claude in Chrome works: shown faded with a
+/// dashed outline; a click makes it a tab here too (until the group closes).
+struct AgentWindowOffer: View {
+    @ObservedObject var manager: WorkspaceManager
+    let group: ChromeAgent.Group
+    let owner: Workspace
+    let into: UUID
+    @State private var hovering = false
+
+    var body: some View {
+        Button { withAnimation(Motion.selection) { manager.adoptAgentWindow(group.windowID, into: into) } } label: {
+            Image(nsImage: manager.icon(for: ChromeAgent.bundleID))
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 30, height: 30)
+                .opacity(hovering ? 0.9 : 0.55)
+                .frame(width: 52, height: 46)
+                .background(RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(Color.primary.opacity(hovering ? 0.4 : 0.25), style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
+                .overlay(alignment: .bottomTrailing) { AgentMark().offset(x: 1, y: 1) }
+                .contentShape(Rectangle())
+                .animation(Motion.press, value: hovering)
+        }
+        .buttonStyle(PressStyle())
+        .onHover { hovering = $0 }
+        .help("Claude in Chrome 正在“\(owner.name)”的 Chrome 窗口里操作：\(group.sessionTitle)\n点击把这个窗口也放进当前工作区，标签组关闭后自动移除")
     }
 }
 

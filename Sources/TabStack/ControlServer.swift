@@ -195,6 +195,7 @@ final class ControlCommands {
             d["side"] = m.primary(of: t).id == t.id ? "left" : "right"
         }
         if let title = t.title { d["windowTitle"] = title }
+        if let s = t.agentSession { d["addedForClaudeInChrome"] = s }
         if let r = t.reopen, !r.isEmpty {
             var rd: [String: Any] = [:]
             if let f = r.folder { rd["folder"] = f }
@@ -207,6 +208,7 @@ final class ControlCommands {
 
     private func listWindows(_ p: [String: Any]) -> [[String: Any]] {
         m.bindUnboundTabs()
+        m.scanAgentGroups()
         let filter = (p["app"] as? String)?.lowercased()
         var owners: [CGWindowID: [String]] = [:]
         var knownTitles: [CGWindowID: String] = [:]
@@ -231,6 +233,9 @@ final class ControlCommands {
                     let title = w.element == nil ? knownTitles[w.id] ?? w.title : w.title
                     var d: [String: Any] = ["windowID": Int(w.id), "title": title]
                     if let ws = owners[w.id] { d["inWorkspaces"] = ws }
+                    if let g = self.m.agentGroups[w.id] {
+                        d["claudeInChrome"] = ["sessionID": g.sessionID, "sessionTitle": g.sessionTitle]
+                    }
                     if AppKind.of(app.bundleIdentifier ?? "") == .editor,
                        let root = Restore.editorRootName(fromTitle: title) { d["folderName"] = root }
                     return d
@@ -306,6 +311,14 @@ final class ControlCommands {
         for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
             if let w = AX.listedWindows(of: app).first(where: { $0.id == id }) {
                 if let existing = ws.tabs.first(where: { $0.windowID == id }) { return describe(existing) }
+                // Claude in Chrome's window: shared with the workspace that has it, and taken
+                // out again when the group closes.
+                if m.agentGroups[id] == nil { m.scanAgentGroups() }
+                if m.adoptAgentWindow(id, into: ws.id),
+                   let t = m.workspaces.first(where: { $0.id == ws.id })?.tabs.first(where: { $0.windowID == id }) {
+                    if let name = p["name"] as? String, !name.isEmpty { m.renameTab(t.id, to: name) }
+                    return describe(m.allTabs.first { $0.id == t.id } ?? t)
+                }
                 let known = w.element == nil ? m.allTabs.first(where: { $0.windowID == id && $0.title?.isEmpty == false })?.title : nil
                 m.addWindow(id, title: known ?? w.title, of: app, to: ws.id)
                 guard let t = m.workspaces.first(where: { $0.id == ws.id })?.tabs.first(where: { $0.windowID == id })
