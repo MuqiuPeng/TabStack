@@ -237,6 +237,19 @@ enum AX {
         return !(spaces ?? []).isEmpty
     }
 
+    /// A window its app closed but kept (chat apps do that with their main window, and with
+    /// the login window after signing in): it still belongs to the desktop in front, yet is
+    /// not drawn there. Only meaningful for an app that is not hidden, and a window that is
+    /// not minimized.
+    static func isOrderedOut(_ id: CGWindowID) -> Bool {
+        let here = CGSCopySpacesForWindows(CGSMainConnectionID(), 0x5, [id] as CFArray)?
+            .takeRetainedValue() as? [Any]
+        guard !(here ?? []).isEmpty else { return false }
+        // WindowServer returns nothing at all for a window that is not drawn.
+        let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first
+        return (info?[kCGWindowIsOnscreen as String] as? Bool) != true
+    }
+
     /// WindowServer ids of an app's normal-layer windows, on screen or not. Strips no taller
     /// than the menu bar (apps keep a few per display) are left out: they are never windows.
     private static func serverWindowIDs(pid: pid_t) -> Set<CGWindowID> {

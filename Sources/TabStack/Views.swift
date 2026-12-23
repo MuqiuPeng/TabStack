@@ -67,6 +67,8 @@ struct SidebarView: View {
             }
             .animation(reduceMotion ? .easeInOut(duration: 0.15) : Motion.page, value: workspaceID)
 
+            CommonSection(manager: manager)
+
             if !manager.trusted {
                 Button { AX.openSettings() } label: {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -204,6 +206,7 @@ struct WorkspaceMenu: View {
         menu.addItem(ClosureMenuItem("下移工作区", enabled: index < m.workspaces.count - 1) { m.moveCurrentWorkspace(by: 1) })
         menu.addItem(ClosureMenuItem("删除“\(current.name)”…", enabled: m.workspaces.count > 1) { m.deleteCurrentWorkspace() })
         menu.addItem(.separator())
+        menu.addItem(ClosureMenuItem("把当前窗口设为常用窗口") { m.makeFrontWindowCommon() })
         menu.addItem(ClosureMenuItem("恢复本工作区窗口") { m.restoreMissingWindows(in: current.id) })
         let toggle = ClosureMenuItem("隐藏侧边栏") { m.onToggleSidebar?() }
         toggle.keyEquivalent = "0"
@@ -386,6 +389,7 @@ struct TabButton: View {
             Button("下移") { manager.move(tab, by: 1) }
                 .disabled(index == (manager.workspace(on: display)?.tabs.count ?? 0) - 1)
             Divider()
+            Button("设为常用窗口（从所有工作区移出）") { manager.makeCommon(tab) }
             if running {
                 Button("退出 \(tab.name)（所有窗口）") { manager.quit(tab) }
             }

@@ -31,6 +31,8 @@ struct AppTab: Identifiable, Codable, Equatable {
     var slept: Double?
     /// Why the window stays open (only hidden) when its idle workspace is put to sleep.
     var keptAwake: String?
+    /// Common windows only: whether it belongs to the chat group (nil: decided by its app).
+    var chat: Bool?
 
     init(bundleID: String, name: String, title: String? = nil, windowID: CGWindowID? = nil) {
         self.id = UUID()
@@ -40,7 +42,7 @@ struct AppTab: Identifiable, Codable, Equatable {
         self.windowID = windowID
     }
 
-    enum CodingKeys: String, CodingKey { case id, bundleID, name, customName, title, windowID, reopen, pairedWith, shared, slept, keptAwake }
+    enum CodingKeys: String, CodingKey { case id, bundleID, name, customName, title, windowID, reopen, pairedWith, shared, slept, keptAwake, chat }
 
     /// Also reads tabs saved by the app-level version (no id / window fields).
     init(from decoder: Decoder) throws {
@@ -215,6 +217,7 @@ final class WorkspaceManager: ObservableObject {
 
     private enum Keys {
         static let workspaces = "workspaces"
+        static let common = "commonWindows"
         static let current = "currentWorkspace"
         static let displays = "displays"
         static let focusedDisplay = "focusedDisplay"
@@ -302,6 +305,166 @@ final class WorkspaceManager: ObservableObject {
             .map(\.ws)
     }
 
+    // MARK: Common windows
+
+    /// Windows used all the time (chat apps, one browser window), kept outside the
+    /// workspaces. Showing one lays it over the current workspace, which stays current;
+    /// putting it away uncovers what was there.
+    @Published private(set) var common: [AppTab] = []
+    /// The common window laid over the current workspace, if any.
+    @Published private(set) var commonID: UUID?
+    private var commonShownAt = Date.distantPast
+
+    var commonTab: AppTab? { commonID.flatMap { id in common.first { $0.id == id } } }
+    /// The chat apps among the common windows, shown as one group.
+    var chatTabs: [AppTab] { common.filter(isChat) }
+
+    /// Apps that go into the chat group unless the user says otherwise.
+    private static let chatApps: Set<String> = [
+        "com.tencent.xinWeChat", "com.tencent.qq", "com.tencent.WeWorkMac", "net.whatsapp.WhatsApp",
+        "com.electron.lark", "com.larksuite.macos.lark", "com.alibaba.DingTalkMac", "com.apple.MobileSMS",
+        "com.tinyspeck.slackmacgap", "ru.keepcoder.Telegram", "org.telegram.desktop", "com.hnc.Discord",
+        "com.microsoft.teams2", "jp.naver.line.mac", "com.facebook.archon", "org.whispersystems.signal-desktop",
+    ]
+
+    func isChat(_ tab: AppTab) -> Bool { tab.chat ?? Self.chatApps.contains(tab.bundleID) }
+
+    func setChat(_ tab: AppTab, _ on: Bool) { updateTab(tab.id) { $0.chat = on } }
+
+    /// The common window a display's sidebar highlights.
+    func selectedCommonID(on display: DisplayKey) -> UUID? {
+        display == focusedDisplay && !focusOutside ? commonID : nil
+    }
+
+    /// Whether this tab is still what should be on screen (a switch may be overtaken).
+    private func isShowing(_ tab: AppTab) -> Bool {
+        commonID.map { $0 == tab.id } ?? (currentID == primary(of: tab).id)
+    }
+
+    func showCommon(_ tab: AppTab) {
+        // The workspace underneath catches up first.
+        if settleTarget != nil { settle() }
+        commonID = tab.id
+        commonShownAt = Date()
+        focusOutside = false
+        // With `onlyThisWorkspace` off only the shown app stays un-hidden.
+        bringUp(tab, alsoHide: allTabs.map(\.bundleID))
+    }
+
+    /// Puts the common window away and returns to the workspace's tab.
+    func hideCommon() {
+        guard let c = commonTab else { return }
+        if let tab = tabs.first(where: { $0.id == currentWorkspace.lastTabID }) ?? currentTab ?? tabs.first {
+            select(tab)
+        } else {
+            commonID = nil
+            if let app = runningApp(c.bundleID) { putAway(app) }
+        }
+    }
+
+    func toggleCommon(_ tab: AppTab) {
+        if commonID == tab.id, !focusOutside { hideCommon() } else { showCommon(tab) }
+    }
+
+    /// The chat group is unfolded into one button per app. Only the sidebar changes: no
+    /// window moves until one of the apps is clicked.
+    @Published var chatsOpen = false
+
+    /// ⌃⌥B: shows / puts away the first common window that is not a chat (the browser).
+    func toggleCommonBrowser() {
+        let others = common.filter { !isChat($0) }
+        guard let tab = others.first(where: { AppKind.of($0.bundleID) == .browser }) ?? others.first else {
+            HUD.shared.show(title: "还没有常用浏览器窗口", subtitle: "在侧边栏右键浏览器标签，选“设为常用窗口”")
+            return
+        }
+        toggleCommon(tab)
+    }
+
+    /// Unread messages of all chats: the sum of the Dock badges, "•" when none is a number.
+    var chatBadge: String? {
+        let all = chatTabs.compactMap(badge)
+        guard !all.isEmpty else { return nil }
+        let sum = all.compactMap { Int($0.filter(\.isNumber)) }.reduce(0, +)
+        return sum == 0 ? "•" : sum > 99 ? "99+" : "\(sum)"
+    }
+
+    /// Takes a window out of every workspace and keeps it as a common window. For a chat app
+    /// (one main window) and other single-window apps, every tab of the app goes.
+    @discardableResult
+    func makeCommon(_ source: AppTab) -> AppTab {
+        if let known = common.first(where: { $0.id == source.id || ($0.windowID != nil && $0.windowID == source.windowID) }) {
+            return known
+        }
+        var tab = AppTab(bundleID: source.bundleID, name: source.name, title: source.title, windowID: source.windowID)
+        tab.customName = source.customName
+        tab.reopen = source.reopen
+        let whole = isChat(tab) || Self.singleWindowApps.contains(tab.bundleID)
+        let wasShowing = commonID == nil && currentTab.map {
+            $0.id == source.id || ($0.windowID != nil && $0.windowID == source.windowID)
+        } == true
+        common.append(tab)
+        for w in workspaces.indices {
+            let gone = Set(workspaces[w].tabs.filter {
+                $0.id == source.id || (tab.windowID != nil && $0.windowID == tab.windowID)
+                    || (whole && $0.bundleID == tab.bundleID)
+            }.map(\.id))
+            guard !gone.isEmpty else { continue }
+            workspaces[w].tabs.removeAll { gone.contains($0.id) }
+            for t in workspaces[w].tabs.indices where workspaces[w].tabs[t].pairedWith.map(gone.contains) == true {
+                workspaces[w].tabs[t].pairedWith = nil
+            }
+            if workspaces[w].lastTabID.map(gone.contains) == true { workspaces[w].lastTabID = nil }
+            if currentID.map(gone.contains) == true { currentID = nil }
+            for d in otherDisplays.keys where otherDisplays[d]?.tab.map(gone.contains) == true { otherDisplays[d]?.tab = nil }
+        }
+        if currentID == nil { currentID = shownTabs(currentWorkspace).first?.id }
+        save()
+        syncWatcher()
+        if wasShowing { showCommon(tab) }
+        return tab
+    }
+
+    /// Makes the window in front a common window.
+    func makeFrontWindowCommon() {
+        guard AX.isTrusted else { AX.requestTrust(); return }
+        guard let app = NSWorkspace.shared.frontmostApplication, let bundleID = app.bundleIdentifier,
+              bundleID != Bundle.main.bundleIdentifier,
+              let w = AX.focusedWindow(pid: app.processIdentifier), let id = AX.windowID(w) else { NSSound.beep(); return }
+        let source = allTabs.first { $0.windowID == id }
+            ?? AppTab(bundleID: bundleID, name: app.localizedName ?? bundleID, title: AX.title(w), windowID: id)
+        showCommon(makeCommon(source))
+    }
+
+    /// Stops keeping a window as common; with a workspace it becomes a tab there.
+    func removeCommon(_ tab: AppTab, to workspaceID: UUID? = nil) {
+        let wasShown = commonID == tab.id
+        if wasShown { hideCommon() }
+        common.removeAll { $0.id == tab.id }
+        if wasShown { commonID = nil }
+        if let workspaceID {
+            update(workspaceID) { ws in
+                guard tab.windowID == nil || !ws.tabs.contains(where: { $0.windowID == tab.windowID }) else { return }
+                ws.tabs.append(tab)
+            }
+            if wasShown, workspaceID == currentWorkspaceID { select(tab) }
+        } else if !wasShown || !tabs.contains(where: { $0.bundleID == tab.bundleID }) {
+            // No tab stands for it any more: don't leave it hidden.
+            runningApp(tab.bundleID)?.unhide()
+        }
+        save()
+        syncWatcher()
+    }
+
+    func moveCommon(_ tab: AppTab, by offset: Int) {
+        // Neighbors as the sidebar shows them: chats and the rest are separate lists.
+        let list = common.filter { isChat($0) == isChat(tab) }
+        guard let i = list.firstIndex(where: { $0.id == tab.id }), list.indices.contains(i + offset),
+              let a = common.firstIndex(where: { $0.id == tab.id }),
+              let b = common.firstIndex(where: { $0.id == list[i + offset].id }) else { return }
+        common.swapAt(a, b)
+        save()
+    }
+
     // MARK: Closing a window (⌃⌥D)
 
     /// Closes the focused window and removes every tab bound to it; then, like closing a
@@ -315,6 +478,8 @@ final class WorkspaceManager: ObservableObject {
         let title = AX.title(w)
         var next: AppTab?
         if let id = AX.windowID(w) {
+            // A common window is kept: ⌃⌥D only puts it away.
+            if commonTab?.windowID == id { hideCommon(); return }
             if let i = tabs.firstIndex(where: { $0.windowID == id }), tabs[i].id == currentID, tabs.count > 1 {
                 next = i + 1 < tabs.count ? tabs[i + 1] : tabs[i - 1]
             }
@@ -353,6 +518,11 @@ final class WorkspaceManager: ObservableObject {
     /// with the neighboring tab, as ⌃⌥D does. The closed tab stays and can be restored.
     private func coverClosedWindow() {
         refreshLiveWindows()
+        if let c = commonTab {
+            // Chat apps keep a closed window around, ordered out.
+            if !isBound(c) || c.windowID.map(AX.isOrderedOut) == true { hideCommon() }
+            return
+        }
         guard let id = currentID, let cur = tabs.first(where: { $0.id == id }) else { return }
         if isBound(cur) || partner(of: cur).map(isBound) == true { return } // still showing
         let list = shownTabs(currentWorkspace)
@@ -384,6 +554,11 @@ final class WorkspaceManager: ObservableObject {
 
     /// Applies `change` to the tab with this id, in whichever workspace holds it.
     func updateTab(_ id: UUID, _ change: (inout AppTab) -> Void) {
+        if let c = common.firstIndex(where: { $0.id == id }) {
+            change(&common[c])
+            save()
+            return
+        }
         for w in workspaces.indices {
             if let t = workspaces[w].tabs.firstIndex(where: { $0.id == id }) {
                 change(&workspaces[w].tabs[t])
@@ -404,8 +579,14 @@ final class WorkspaceManager: ObservableObject {
             return
         }
         currentID = primary(of: tab).id
+        commonID = nil
         focusOutside = false
         updateCurrent { $0.lastTabID = tab.id } // which half of a pair had focus
+        bringUp(tab, alsoHide: alsoHide)
+    }
+
+    /// The windows' part of showing a tab of the workspace or a common window.
+    private func bringUp(_ tab: AppTab, alsoHide: [String]) {
         guard AX.isTrusted else { AX.requestTrust(); return }
 
         pending = (tab.id, Date().addingTimeInterval(1.2))
@@ -427,7 +608,7 @@ final class WorkspaceManager: ObservableObject {
     }
 
     private func performSwitch(to tab: AppTab, alsoHide: [String]) {
-        guard currentID == primary(of: tab).id else { return } // superseded by a newer switch
+        guard isShowing(tab) else { return } // superseded by a newer switch
         // At full speed before they have to draw, not only once they are shown.
         for id in onlyThisWorkspace ? Set(tabs.map(\.bundleID)).union([tab.bundleID]) : [tab.bundleID] { throttle.release(id) }
         if onlyThisWorkspace {
@@ -438,7 +619,7 @@ final class WorkspaceManager: ObservableObject {
     }
 
     private func finishSwitch(to tab: AppTab, alsoHide: [String]) {
-        guard currentID == primary(of: tab).id else { return }
+        guard isShowing(tab) else { return }
 
         // Activate the target *before* hiding the others: hiding the frontmost app makes
         // macOS hand focus to some other app first.
@@ -464,7 +645,7 @@ final class WorkspaceManager: ObservableObject {
         // they share the content frame, so the raised window simply covers them.
         var shown: Set<String> = [tab.bundleID]
         if isWide(focusedDisplay), let p = partner(of: tab) { shown.insert(p.bundleID) }
-        let others = Set(tabs.map(\.bundleID) + alsoHide).subtracting(shown)
+        let others = Set((tabs + common).map(\.bundleID) + alsoHide).subtracting(shown)
             .subtracting(appsOnOtherDisplays)
         for id in others { runningApp(id)?.hide() }
     }
@@ -490,12 +671,18 @@ final class WorkspaceManager: ObservableObject {
     }
 
     /// Apps with windows on screen: this workspace's and those shown on other displays.
-    private var shownApps: Set<String> { Set(tabs.map(\.bundleID)).union(appsOnOtherDisplays) }
+    private var shownApps: Set<String> {
+        Set(tabs.map(\.bundleID)).union(appsOnOtherDisplays).union(commonTab.map { [$0.bundleID] } ?? [])
+    }
 
     /// Window ids that belong on screen: tabs of this workspace and of the other displays'.
     private var shownWindowIDs: Set<CGWindowID> {
         let ids = Set(otherDisplays.values.map(\.workspace)).union([currentWorkspaceID])
+        // A common window of an app that is on screen anyway (the browser) belongs to every
+        // workspace: it stays behind the others instead of being minimized at each switch.
+        let apps = shownApps
         return Set(workspaces.filter { ids.contains($0.id) }.flatMap { $0.tabs.compactMap(\.windowID) })
+            .union(common.filter { apps.contains($0.bundleID) }.compactMap(\.windowID))
     }
 
     /// Un-hides this workspace's apps, minimizing first their windows that belong only to
@@ -506,7 +693,7 @@ final class WorkspaceManager: ObservableObject {
         let keep = shownWindowIDs
         let foreign = Set(allTabs.compactMap(\.windowID)).subtracting(keep)
         var changes: [(app: NSRunningApplication, minimize: [(AXUIElement, CGWindowID)], restore: [(AXUIElement, CGWindowID)])] = []
-        for id in Set(tabs.map(\.bundleID)) {
+        for id in Set((tabs + [commonTab].compactMap { $0 }).map(\.bundleID)) {
             guard let app = runningApp(id) else { continue }
             var minimize: [(AXUIElement, CGWindowID)] = []
             var restore: [(AXUIElement, CGWindowID)] = []
@@ -665,6 +852,13 @@ final class WorkspaceManager: ObservableObject {
     /// Moves to the previous (-1) or next (+1) tab of the current workspace, wrapping around.
     @discardableResult
     func cycleTab(_ offset: Int) -> AppTab? {
+        // With a chat window up, the same keys go through the chats.
+        let chats = chatTabs
+        if let c = commonTab, chats.count > 1, let i = chats.firstIndex(where: { $0.id == c.id }) {
+            let chat = chats[wrap(i + offset, chats.count)]
+            showCommon(chat)
+            return chat
+        }
         let tabs = shownTabs(currentWorkspace)
         guard !tabs.isEmpty else { return nil }
         let i = tabs.firstIndex { $0.id == currentID }
@@ -714,6 +908,8 @@ final class WorkspaceManager: ObservableObject {
                 if immediate { settle() }
             } else if let tab = tabs.first(where: { $0.id == tabID }) {
                 select(tab)
+            } else if commonID != nil {
+                hideCommon()
             }
             return
         }
@@ -729,6 +925,10 @@ final class WorkspaceManager: ObservableObject {
             settleSwapped = true
         }
         settleLeaving.formUnion(tabs.map(\.bundleID))
+        if let c = commonTab {
+            settleLeaving.insert(c.bundleID)
+            commonID = nil
+        }
         currentWorkspaceID = id
         recordUse(id)
         recomputeActive()
@@ -848,7 +1048,8 @@ final class WorkspaceManager: ObservableObject {
 
     // MARK: Windows of a tab
 
-    var allTabs: [AppTab] { workspaces.flatMap(\.tabs) }
+    /// Every tab there is: all workspaces' and the common windows.
+    var allTabs: [AppTab] { workspaces.flatMap(\.tabs) + common }
 
     /// Windows that some tab (in any workspace) is bound to.
     func claimedWindowIDs(except tabID: UUID? = nil) -> Set<CGWindowID> {
@@ -926,8 +1127,12 @@ final class WorkspaceManager: ObservableObject {
         // tab open a duplicate from its recipe). Ordered-out windows belong to no Space and
         // go on to the usual re-binding.
         if let id = tab.windowID, isBound(tab), AX.isOnSpace(id) {
-            let w = AX.window(id, pid: pid)
-            return w.map(Resolution.window) ?? .outOfReach
+            guard let w = AX.window(id, pid: pid) else { return .outOfReach }
+            // Closed but kept by its app: its element still answers, but raising it shows
+            // nothing (see `place`). Looks the same for a moment while the app un-hides.
+            if NSRunningApplication(processIdentifier: pid)?.isHidden == false, AX.isOrderedOut(id),
+               (AX.attr(w, kAXMinimizedAttribute) as Bool?) != true { return .outOfReach }
+            return .window(w)
         }
         var claimed = claimedWindowIDs(except: tab.id)
         // A window that appeared during another tab's restore is that tab's: terminals
@@ -983,7 +1188,7 @@ final class WorkspaceManager: ObservableObject {
             AX.setFrame(w, frame, center: false)
         }
         let onScreen = onlyThisWorkspace ? shownApps
-            : Set([currentTab, currentTab.flatMap(partner)].compactMap { $0?.bundleID }).union(appsOnOtherDisplays)
+            : Set([currentTab, currentTab.flatMap(partner), commonTab].compactMap { $0?.bundleID }).union(appsOnOtherDisplays)
         if !onScreen.contains(tab.bundleID) {
             if let app = runningApp(tab.bundleID) { putAway(app) }
             return
@@ -998,6 +1203,7 @@ final class WorkspaceManager: ObservableObject {
             let focused = currentWorkspace.tabs.first { $0.id == currentWorkspace.lastTabID } ?? cur
             front += [cur, partner(of: cur)].compactMap { $0 }.filter { $0.id != focused.id } + [focused]
         }
+        if let c = commonTab { front.append(c) }
         for t in front where t.bundleID == tab.bundleID && t.id != tab.id {
             guard let wid = t.windowID, let app = runningApp(t.bundleID),
                   let win = AX.windows(pid: app.processIdentifier).first(where: { AX.windowID($0) == wid }) else { continue }
@@ -1217,6 +1423,10 @@ final class WorkspaceManager: ObservableObject {
     /// Re-fits the current tab after the screen layout changed or the sidebar was toggled.
     func layoutChanged() {
         for (d, state) in otherDisplays { gather(state.workspace, onto: d, raise: state.tab) }
+        if let c = commonTab {
+            if let app = runningApp(c.bundleID), !app.isHidden { place(c) }
+            return
+        }
         guard let shown = currentTab else { return }
         // Of a pair, keep the half that had focus in front.
         let tab = currentWorkspace.tabs.first { $0.id == currentWorkspace.lastTabID && primary(of: $0).id == shown.id } ?? shown
@@ -1329,6 +1539,21 @@ final class WorkspaceManager: ObservableObject {
             // Its app may still be un-hiding: look again for a moment. Failing that, bring the
             // app forward, which macOS answers by showing a Space with its windows.
             guard attempt >= 0 else { return }
+            // The app closed the window and kept it: no waiting brings it back. Take the
+            // window the app shows now (the tab may hold its login window), or make it open
+            // one, as a click in the Dock does.
+            if attempt >= 4, attempt < 40, !isRestorable(tab), !app.isHidden,
+               tab.windowID.map(AX.isOrderedOut) == true {
+                let claimed = claimedWindowIDs(except: tab.id)
+                if let w = AX.windows(pid: app.processIdentifier).first(where: { AX.windowID($0).map { !claimed.contains($0) } ?? false }),
+                   let id = AX.windowID(w) {
+                    bind(tabID, to: id, title: AX.title(w))
+                } else if attempt == 4 {
+                    reopen(app)
+                }
+                after(0.1) { [weak self] in self?.place(tabID: tabID, token: token, attempt: attempt + 1, focus: focus) }
+                return
+            }
             if attempt < 20 {
                 after(0.1) { [weak self] in self?.place(tabID: tabID, token: token, attempt: attempt + 1, focus: focus) }
             } else {
@@ -1367,7 +1592,7 @@ final class WorkspaceManager: ObservableObject {
         config.activates = true
         NSWorkspace.shared.openApplication(at: url, configuration: config) { app, _ in
             DispatchQueue.main.async { [weak self] in
-                guard let self, app != nil, self.currentID == self.primary(of: tab).id else { return }
+                guard let self, app != nil, self.isShowing(tab) else { return }
                 self.place(tab)
             }
         }
@@ -1877,13 +2102,28 @@ final class WorkspaceManager: ObservableObject {
                     claudeVisited = currentWorkspaceID
                 }
             }
-            if AppKind.of(bundleID) == .browser, !tabs.contains(where: { $0.windowID == wid }) { catchLink(bundleID) }
+            if AppKind.of(bundleID) == .browser, !(tabs + common).contains(where: { $0.windowID == wid }) { catchLink(bundleID) }
         }
         // Working in a window on another display moves the focus (hotkeys, menus) there.
         if let d = display(ofWindow: wid, w) { focusDisplay(d) }
 
+        // A common window came forward (⌘Tab, the Dock): it shows over this workspace.
+        if let c = common.first(where: { $0.windowID == wid }),
+           commonID == c.id || !tabs.contains(where: { $0.windowID == wid }) {
+            if focusOutside { focusOutside = false }
+            if commonID != c.id { showCommon(c) }
+            return
+        }
         if let tab = tabs.first(where: { $0.windowID == wid }) {
             if focusOutside { focusOutside = false }
+            // Back from a common window: put that away too.
+            if commonID != nil {
+                // A slow app (one that ran throttled) may not be in front yet: only a real
+                // focus change counts as leaving it that soon, not a routine look.
+                if !sideEffects, Date().timeIntervalSince(commonShownAt) < 4 { return }
+                select(tab)
+                return
+            }
             let rep = primary(of: tab)
             guard currentID != rep.id else {
                 // Focus moved within the pair: just remember the side.
@@ -1900,10 +2140,18 @@ final class WorkspaceManager: ObservableObject {
                     && (!isRestorable($0) || match($0, among: [w]) != nil) }),
            !claimedWindowIDs(except: tab.id).contains(wid) {
             focusOutside = false
+            commonID = nil
             bind(tab.id, to: wid, title: AX.title(w))
             currentID = primary(of: tab).id
             updateCurrent { $0.lastTabID = tab.id }
             place(tab)
+            return
+        }
+        if let c = common.first(where: { $0.bundleID == bundleID && !isBound($0)
+                    && (!isRestorable($0) || match($0, among: [w]) != nil) }),
+           !claimedWindowIDs(except: c.id).contains(wid) {
+            bind(c.id, to: wid, title: AX.title(w))
+            showCommon(c)
             return
         }
         // ⌘Tab / Dock to an app brings its last used window, maybe another workspace's.
@@ -1914,6 +2162,10 @@ final class WorkspaceManager: ObservableObject {
                 select(tab)
                 return
             }
+            if let c = common.first(where: { $0.bundleID == bundleID && isBound($0) }), commonID != c.id {
+                showCommon(c)
+                return
+            }
         }
         if !focusOutside { focusOutside = true }
         if follow { followFocus(to: wid, pid: pid) }
@@ -1922,11 +2174,17 @@ final class WorkspaceManager: ObservableObject {
     /// Moves the sidebar highlight to the tab showing this window, or clears it when no tab
     /// here does. Nothing on screen changes.
     private func highlightOnly(_ wid: CGWindowID) {
+        if let c = common.first(where: { $0.windowID == wid }), !tabs.contains(where: { $0.windowID == wid }) {
+            if focusOutside { focusOutside = false }
+            if commonID != c.id { commonID = c.id }
+            return
+        }
         guard let tab = tabs.first(where: { $0.windowID == wid }) else {
             if !focusOutside { focusOutside = true }
             return
         }
         if focusOutside { focusOutside = false }
+        if commonID != nil { commonID = nil }
         let rep = primary(of: tab)
         if currentID != rep.id { currentID = rep.id }
         if currentWorkspace.lastTabID != tab.id { updateCurrent { $0.lastTabID = tab.id } }
@@ -1979,7 +2237,7 @@ final class WorkspaceManager: ObservableObject {
     /// Keeps titles of the current workspace's windows fresh (a browser window's title
     /// follows its active tab).
     private func refreshTitles() {
-        let bound = tabs.filter { $0.windowID != nil }
+        let bound = (tabs + common).filter { $0.windowID != nil }
         for bundleID in Set(bound.map(\.bundleID)) {
             guard let app = runningApp(bundleID) else { continue }
             var titles: [CGWindowID: String] = [:]
@@ -2039,6 +2297,8 @@ final class WorkspaceManager: ObservableObject {
             }
             workspaces = [first]
         }
+        if let data = defaults.data(forKey: Keys.common),
+           let saved = try? JSONDecoder().decode([AppTab].self, from: data) { common = saved }
         if let s = defaults.string(forKey: Keys.current), let id = UUID(uuidString: s),
            workspaces.contains(where: { $0.id == id }) {
             currentWorkspaceID = id
@@ -2092,6 +2352,11 @@ final class WorkspaceManager: ObservableObject {
                 n += 1
             }
         }
+        for c in common.indices {
+            guard let id = common[c].windowID, id & Self.staleBit == 0 else { continue }
+            common[c].windowID = id | Self.staleBit
+            n += 1
+        }
         debugLog("reboot detected: \(n) saved window ids marked stale")
     }
 
@@ -2128,6 +2393,9 @@ final class WorkspaceManager: ObservableObject {
     func save() {
         if let data = try? JSONEncoder().encode(workspaces) {
             UserDefaults.standard.set(data, forKey: Keys.workspaces)
+        }
+        if let data = try? JSONEncoder().encode(common) {
+            UserDefaults.standard.set(data, forKey: Keys.common)
         }
         UserDefaults.standard.set(currentWorkspaceID.uuidString, forKey: Keys.current)
         var displays = rememberedDisplays
@@ -2241,7 +2509,7 @@ final class WorkspaceManager: ObservableObject {
     }
 
     func selectedTabID(on display: DisplayKey) -> UUID? {
-        display == focusedDisplay ? (focusOutside ? nil : currentID) : otherDisplays[display]?.tab
+        display == focusedDisplay ? (focusOutside || commonID != nil ? nil : currentID) : otherDisplays[display]?.tab
     }
 
     func workspace(on display: DisplayKey) -> Workspace? {
@@ -2283,6 +2551,7 @@ final class WorkspaceManager: ObservableObject {
         focusedDisplay = display
         currentWorkspaceID = state.workspace
         currentID = state.tab
+        commonID = nil
         save()
         onFocusedDisplayChange?()
     }

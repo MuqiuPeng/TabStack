@@ -94,6 +94,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.search.toggle()
             case .closeWindow:
                 self.manager.closeFocusedWindow()
+            case .chats:
+                self.toggleChatGroup()
+            case .commonBrowser:
+                self.manager.toggleCommonBrowser()
             case .quickAdd:
                 self.search.close()
                 self.tickets.close()
@@ -110,6 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !AX.isTrusted { AX.requestTrust() }
 
         // Bring back the tab that was selected when TabStack last quit.
+        // (A common window is not: the workspace is what you return to.)
         if let tab = manager.currentTab,
            manager.runningApp(tab.bundleID) != nil, AX.isTrusted {
             manager.select(tab)
@@ -300,6 +305,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return shownPanels.contains(manager.focusedDisplay)
     }
 
+    /// ⌃⌥S: unfolds / folds the chat group, sliding an auto-hidden sidebar out to show it.
+    /// No window changes; clicking an app there shows it.
+    private func toggleChatGroup() {
+        guard !manager.chatTabs.isEmpty else {
+            HUD.shared.show(title: "还没有社交窗口", subtitle: "在侧边栏右键微信等标签，选“设为常用窗口”")
+            return
+        }
+        if autoHide, !fullScreenInFront {
+            // Folded together with the sidebar (see applyVisibility).
+            if revealed != nil, manager.chatsOpen { conceal(); return }
+            manager.chatsOpen = true
+            reveal(manager.focusedDisplay, grace: Self.peekGrace)
+            return
+        }
+        guard shownPanels.contains(manager.focusedDisplay) else {
+            HUD.shared.show(title: "侧边栏没有显示", subtitle: "社交软件在侧边栏底部")
+            return
+        }
+        manager.chatsOpen.toggle()
+    }
+
     /// How long a sidebar slid out by ⌃⌥↑ / ⌃⌥↓ stays, matching the workspace list's flash.
     private static let tabPeekGrace: TimeInterval = 1.4
 
@@ -400,6 +426,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard visible != shownPanels.contains(d), let docked = dockedFrame(d) else { continue }
             if visible { shownPanels.insert(d) } else {
                 shownPanels.remove(d)
+                // An auto-hidden sidebar comes back with the chats folded; fold them once
+                // it is out of sight.
+                if autoHide {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                        if let self, self.revealed == nil { self.manager.chatsOpen = false }
+                    }
+                }
                 if manager.expanded, d == manager.focusedDisplay { collapseList(animated: false) }
             }
             slide(panel, display: d, docked: docked, visible: visible, animated: animated)

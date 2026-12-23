@@ -441,6 +441,8 @@ private struct GeneralSettings: View {
                 ShortcutRow(keys: "⌃⌥1 … 9", action: "切换到侧边栏的第 1–9 个工作区")
                 ShortcutRow(keys: "⌃⌥← / →", action: "上一个 / 下一个工作区（展开工作区总览）")
                 ShortcutRow(keys: "⌃⌥F", action: "搜索工作区（包括已收起的）")
+                ShortcutRow(keys: "⌃⌥S", action: "展开 / 收起侧边栏的社交软件（不切换窗口，点具体应用才打开）")
+                ShortcutRow(keys: "⌃⌥B", action: "显示 / 收起常用浏览器窗口")
                 ShortcutRow(keys: "⌃⌥D", action: "关闭当前窗口并从列表移除")
                 ShortcutRow(keys: "⌃⌥A", action: "添加窗口或应用到当前工作区")
                 ShortcutRow(keys: "⌥⌘0", action: "显示 / 隐藏侧边栏")

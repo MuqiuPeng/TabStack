@@ -326,6 +326,7 @@ extension WorkspaceManager {
                             browsers: inout [String: [WorkspaceSleep.BrowserWindow]]) -> SleepCheck {
         guard let id = tab.windowID, let app = runningApp(tab.bundleID) else { return .keep("窗口没有打开") }
         if Self.singleWindowApps.contains(tab.bundleID) || tab.shared == true
+            || common.contains(where: { $0.windowID == id })
             || workspaces.contains(where: { $0.id != ws.id && $0.tabs.contains { $0.windowID == id } }) {
             return .keep("其他工作区也在用这个窗口")
         }

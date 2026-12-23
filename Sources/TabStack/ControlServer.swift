@@ -124,6 +124,16 @@ final class ControlCommands {
             case "open_window": try openWindow(p, done)
             case "update_tab": done(.success(try updateTab(p)))
             case "remove_tab": done(.success(try removeTab(p)))
+            case "list_common_windows": done(.success(m.common.map(describeCommon)))
+            case "add_common_window": done(.success(try addCommon(p)))
+            case "remove_common_window":
+                let t = try commonTab(p)
+                m.removeCommon(t, to: try p["moveTo"].map { try workspace($0).id })
+                done(.success(["removed": t.displayName]))
+            case "show_common_window":
+                let t = try commonTab(p)
+                if p["show"] as? Bool == false { if m.commonID == t.id { m.hideCommon() } } else { m.showCommon(t) }
+                done(.success(describeCommon(t)))
             case "sleep_workspace":
                 let ws = try workspace(p["workspace"])
                 guard ws.id != m.currentWorkspaceID, m.otherDisplay(showing: ws.id) == nil else {
@@ -172,6 +182,44 @@ final class ControlCommands {
         if hits.count == 1 { return (hits[0], ws) }
         if hits.count > 1 { throw Failure("several tabs named “\(ref)” in \(ws.name); use the tab id") }
         throw Failure("no tab “\(ref)” in \(ws.name)")
+    }
+
+    // MARK: Common windows
+
+    private func commonTab(_ p: [String: Any]) throws -> AppTab {
+        guard let ref = p["window"] as? String, !ref.isEmpty else { throw Failure("missing window (id or name)") }
+        let hits = m.common.filter {
+            $0.id.uuidString == ref.uppercased() || $0.displayName.lowercased() == ref.lowercased() || $0.name.lowercased() == ref.lowercased()
+        }
+        if hits.count == 1 { return hits[0] }
+        throw Failure(hits.isEmpty ? "no common window “\(ref)”" : "several common windows named “\(ref)”; use the id")
+    }
+
+    private func describeCommon(_ t: AppTab) -> [String: Any] {
+        var d = describe(t)
+        d["chat"] = m.isChat(t)
+        d["showing"] = m.commonID == t.id
+        if let b = m.badge(for: t) { d["unread"] = b }
+        return d
+    }
+
+    private func addCommon(_ p: [String: Any]) throws -> [String: Any] {
+        guard let raw = p["windowID"] as? Int else { throw Failure("missing windowID (from list_windows)") }
+        let id = CGWindowID(raw)
+        var source = m.allTabs.first { $0.windowID == id }
+        if source == nil {
+            for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+                guard let bundleID = app.bundleIdentifier,
+                      let w = AX.listedWindows(of: app).first(where: { $0.id == id }) else { continue }
+                source = AppTab(bundleID: bundleID, name: app.localizedName ?? bundleID, title: w.title, windowID: id)
+                break
+            }
+        }
+        guard let source else { throw Failure("no open window \(raw); call list_windows") }
+        let t = m.makeCommon(source)
+        if let name = p["name"] as? String { m.renameTab(t.id, to: name) }
+        if let chat = p["chat"] as? Bool { m.setChat(t, chat) }
+        return describeCommon(m.common.first { $0.id == t.id } ?? t)
     }
 
     // MARK: Descriptions
@@ -242,6 +290,7 @@ final class ControlCommands {
                     let title = w.element == nil ? knownTitles[w.id] ?? w.title : w.title
                     var d: [String: Any] = ["windowID": Int(w.id), "title": title]
                     if let ws = owners[w.id] { d["inWorkspaces"] = ws }
+                    if m.common.contains(where: { $0.windowID == w.id }) { d["common"] = true }
                     if AppKind.of(app.bundleIdentifier ?? "") == .editor,
                        let root = Restore.editorRootName(fromTitle: title) { d["folderName"] = root }
                     return d

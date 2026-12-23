@@ -18,7 +18,8 @@ Typical setup for a project: create_workspace, then open_window for each window 
 Finder at the folder). Use list_workspaces / list_windows first to reuse what already exists instead of \
 opening duplicates; add_window adopts an already-open window. Workspaces and tabs can be referred to by \
 name or by id. The sidebar shows only a few workspaces (current, pinned, then most used); pin a \
-workspace to keep it visible.
+workspace to keep it visible. Windows used everywhere (chat apps, one browser window) are kept outside \
+the workspaces as common windows: see list_common_windows; do not add them to workspaces.
 """
 
 // MARK: Tools
@@ -101,6 +102,29 @@ let tools: [[String: Any]] = [
         "tab": tabRef, "workspace": wsRef,
         "closeWindow": ["type": "boolean", "description": "Also close the window (default false)."],
      ], required: ["tab"])],
+    ["name": "list_common_windows",
+     "description": "List the common windows: windows kept outside the workspaces and reachable from all of them (chat apps, which form one group, and e.g. one browser window), with unread badges and which one is showing.",
+     "annotations": ["readOnlyHint": true],
+     "inputSchema": schema([:])],
+    ["name": "add_common_window",
+     "description": "Make an open window (windowID from list_windows) a common window. It is removed from every workspace; for a chat app all of the app's tabs are.",
+     "inputSchema": schema([
+        "windowID": ["type": "integer"],
+        "name": ["type": "string", "description": "Label."],
+        "chat": ["type": "boolean", "description": "Put it in the chat group (default: decided by the app)."],
+     ], required: ["windowID"])],
+    ["name": "remove_common_window",
+     "description": "Stop keeping a window as a common window (it stays open), optionally adding it to a workspace.",
+     "inputSchema": schema([
+        "window": ["type": "string", "description": "Common window id or name."],
+        "moveTo": ["type": "string", "description": "Workspace (name or id) to add it to."],
+     ], required: ["window"])],
+    ["name": "show_common_window",
+     "description": "Show a common window over the current workspace, or put it away again (show: false).",
+     "inputSchema": schema([
+        "window": ["type": "string", "description": "Common window id or name."],
+        "show": ["type": "boolean", "description": "Default true."],
+     ], required: ["window"])],
     ["name": "sleep_workspace",
      "description": "Put an off-screen workspace to sleep now: save how to reopen each window (folder, tab URLs, path), then close the windows that can be brought back, to free memory. Windows with unsaved changes, running terminal programs, shared windows and unknown apps stay open (hidden). Switching to the workspace reopens them.",
      "inputSchema": schema(["workspace": wsRef], required: ["workspace"])],
