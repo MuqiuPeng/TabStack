@@ -8,10 +8,12 @@ import SwiftUI
 ///
 /// ↩ jumps to the ticket's Claude session (switching to the project's workspace first),
 /// ⌘D marks a ticket done, ⌘R sends it back to todo, ⌘⌫ drops it, Tab switches between this
-/// workspace and all projects.
+/// workspace and all projects. The 消息 page lists new chat messages (MessageDigest.swift):
+/// ↩ opens the chat's app, ⌘D marks the chat as seen.
 final class TicketPanelController: NSObject, NSWindowDelegate {
     private let manager: WorkspaceManager
     private let model = TicketPanelModel()
+    let messages = MessageDigestModel()
     private var panel: SearchPanel?
     private var keyMonitor: Any?
     private var refresh: Timer?
@@ -38,8 +40,12 @@ final class TicketPanelController: NSObject, NSWindowDelegate {
             UserDefaults.standard.set(today, forKey: "ticketPlanShown")
             model.reportIndex = 0
             model.showProposals = false
+            model.showMessages = false
             model.showReport = true
         }
+        messages.query = ""
+        messages.visible = model.showMessages
+        messages.refresh()
         reload()
 
         let panel = self.panel ?? makePanel()
@@ -65,6 +71,19 @@ final class TicketPanelController: NSObject, NSWindowDelegate {
                 guard let self, self.panel?.isKeyWindow == true else { return e }
                 if let editor = self.panel?.firstResponder as? NSTextView, editor.hasMarkedText() { return e }
                 let cmd = e.modifierFlags.contains(.command)
+                if self.model.showMessages {
+                    switch e.keyCode {
+                    case 53: self.close(); return nil
+                    case 48: self.model.cycleView(); return nil
+                    case 125: self.messages.move(1); return nil
+                    case 126: self.messages.move(-1); return nil
+                    case 36, 76: if let c = self.messages.selected { self.openChat(c) } else { NSSound.beep() }; return nil
+                    case 2 where cmd:                                     // ⌘D
+                        if self.messages.trimmedQuery.isEmpty, let c = self.messages.selected { self.messages.markSeen([c]) } else { NSSound.beep() }
+                        return nil
+                    default: return e
+                    }
+                }
                 switch e.keyCode {
                 case 53: self.close(); return nil                         // esc
                 case 36, 76 where self.model.showProposals:              // return on 提议执行
@@ -95,6 +114,7 @@ final class TicketPanelController: NSObject, NSWindowDelegate {
 
     func close() {
         panel?.orderOut(nil)
+        messages.visible = false
         refresh?.invalidate()
         refresh = nil
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
@@ -238,6 +258,17 @@ final class TicketPanelController: NSObject, NSWindowDelegate {
         }
     }
 
+    /// Shows the chat's app (there is no public way to go to the conversation itself).
+    private func openChat(_ chat: ChatDigest) {
+        close()
+        if messages.trimmedQuery.isEmpty { messages.markSeen([chat]) }
+        if let tab = manager.common.first(where: { $0.bundleID == chat.bundleID }) {
+            manager.showCommon(tab)
+        } else if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: chat.bundleID) {
+            NSWorkspace.shared.openApplication(at: url, configuration: .init())
+        }
+    }
+
     private func makePanel() -> SearchPanel {
         let panel = SearchPanel(contentRect: NSRect(x: 0, y: 0, width: TicketPanelView.size.width, height: TicketPanelView.size.height),
                                 styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
@@ -250,7 +281,8 @@ final class TicketPanelController: NSObject, NSWindowDelegate {
         panel.hasShadow = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         panel.delegate = self
-        let view = TicketPanelView(model: model,
+        let view = TicketPanelView(model: model, messages: messages,
+                                   onChat: { [weak self] c in self?.openChat(c) },
                                    onJump: { [weak self] in self?.jump() },
                                    onStatus: { [weak self] s in self?.setStatus(s) },
                                    onCheck: { [weak self] t, i, on in self?.toggleCheck(t, index: i, on: on) },
@@ -425,10 +457,19 @@ final class TicketPanelModel: ObservableObject {
     /// A failure to start a run (the run's own failures are in `proposeJob`).
     @Published var startError: String?
     @Published var proposalIndex = 0
+    /// 消息: new messages of the chat apps.
+    @Published var showMessages = false
 
-    /// Tab: this workspace → all projects → 今日计划 → 提议执行 → this workspace.
+    func openMessages() {
+        showReport = false
+        showProposals = false
+        showMessages = true
+    }
+
+    /// Tab: this workspace → all projects → 今日计划 → 提议执行 → 消息 → this workspace.
     func cycleView() {
-        if showProposals { showProposals = false; allProjects = false }
+        if showMessages { showMessages = false; allProjects = false }
+        else if showProposals { openMessages() }
         else if showReport { showReport = false; openProposals() }
         else if allProjects { showReport = true; loadReports() }
         else { allProjects = true }
@@ -437,6 +478,7 @@ final class TicketPanelModel: ObservableObject {
 
     func openProposals() {
         showReport = false
+        showMessages = false
         showProposals = true
         loadProposals()
     }
@@ -543,6 +585,7 @@ final class TicketPanelModel: ObservableObject {
     func openTicket(root: String, id: String) {
         showReport = false
         showProposals = false
+        showMessages = false
         allProjects = true
         selectedKey = root + "#" + id
     }
@@ -595,10 +638,12 @@ final class TicketPanelModel: ObservableObject {
 
 // MARK: View
 
-private struct TicketPanelView: View {
+struct TicketPanelView: View {
     static let size = CGSize(width: 820, height: 500)
 
     @ObservedObject var model: TicketPanelModel
+    @ObservedObject var messages: MessageDigestModel
+    let onChat: (ChatDigest) -> Void
     let onJump: () -> Void
     let onStatus: (String) -> Void
     let onCheck: (TicketItem, Int, Bool) -> Void
@@ -613,7 +658,9 @@ private struct TicketPanelView: View {
         VStack(spacing: 0) {
             header
             Divider()
-            if let error = model.error {
+            if model.showMessages {
+                MessagesPage(model: messages, open: onChat)
+            } else if let error = model.error {
                 Text(error).foregroundColor(.secondary).padding(30).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.showProposals {
                 proposalsView
@@ -635,12 +682,23 @@ private struct TicketPanelView: View {
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.12)))
         .onAppear { focused = true }
         .onChange(of: model.focusToken) { _ in focused = true }
+        .onChange(of: model.showMessages) { on in messages.visible = on; focused = true }
         .onChange(of: model.query) { _ in model.clampSelection() }
     }
 
     private var header: some View {
         HStack(spacing: 10) {
-            if model.showProposals {
+            if model.showMessages {
+                Image(systemName: "text.bubble").foregroundColor(.green)
+                TextField("搜索最近 30 天的消息", text: $messages.query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 18))
+                    .focused($focused)
+                if messages.working { ProgressView().controlSize(.small) }
+                if messages.trimmedQuery.isEmpty, !messages.chats.isEmpty {
+                    Button("全部已读") { messages.markSeen(messages.chats) }.controlSize(.small)
+                }
+            } else if model.showProposals {
                 Image(systemName: "wand.and.stars").foregroundColor(.teal)
                 Text("提议执行").font(.system(size: 18, weight: .medium))
                 Spacer()
@@ -656,7 +714,25 @@ private struct TicketPanelView: View {
                     .focused($focused)
             }
             Button {
+                if model.showMessages { model.showMessages = false } else { model.openMessages() }
+            } label: {
+                HStack(spacing: 4) {
+                    Label("消息", systemImage: "text.bubble")
+                    if messages.unseenCount > 0 {
+                        Text(messages.unseenCount > 99 ? "99+" : "\(messages.unseenCount)")
+                            .font(.system(size: 10, weight: .bold)).foregroundColor(.white)
+                            .padding(.horizontal, 5).background(Capsule().fill(Color.green))
+                    }
+                }
+                .font(.system(size: 12, weight: .medium)).lineLimit(1).fixedSize()
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(RoundedRectangle(cornerRadius: 6).fill(model.showMessages ? Color.green.opacity(0.2) : Color.primary.opacity(0.06)))
+                .foregroundColor(model.showMessages ? .green : .primary)
+            }
+            .buttonStyle(.plain)
+            Button {
                 model.showProposals = false
+                model.showMessages = false
                 model.showReport.toggle()
                 if model.showReport { model.loadReports() }
             } label: {
@@ -688,6 +764,7 @@ private struct TicketPanelView: View {
                 set: { v in
                     model.showReport = false
                     model.showProposals = false
+                    model.showMessages = false
                     model.allProjects = v == 1
                     model.clampSelection()
                 })) {
@@ -697,7 +774,7 @@ private struct TicketPanelView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .frame(width: 210)
-            .opacity(model.showReport || model.showProposals ? 0.5 : 1)
+            .opacity(model.showReport || model.showProposals || model.showMessages ? 0.5 : 1)
         }
         .padding(.horizontal, 16)
         .frame(height: 50)
@@ -1193,12 +1270,13 @@ private struct TicketPanelView: View {
 
     private var footer: some View {
         HStack {
-            Text(model.showProposals ? "↑↓ 选择   ↩ 执行（开新会话）   Tab 回到任务列表   esc 关闭"
+            Text(model.showMessages ? "↑↓ 选择   ↩ 打开软件   ⌘D 已读   Tab 回到任务列表   esc 关闭"
+                 : model.showProposals ? "↑↓ 选择   ↩ 执行（开新会话）   Tab 消息   esc 关闭"
                  : model.showReport ? "↑↓ 选择   ↩ 执行   ←→ 前一天 / 后一天   Tab 提议执行   esc 关闭"
                                   : "↑↓ select   ↩ open session   ⌘D done   ⌘R to do   ⌘⌫ drop   Tab scope   esc close")
             Spacer()
             let open = model.scopedProjects(all: model.allProjects).flatMap(\.tickets).filter { $0.status != "done" }.count
-            Text("\(open) open")
+            Text(model.showMessages ? "由本机模型概括，以原文为准" : "\(open) open")
         }
         .font(.system(size: 10))
         .foregroundColor(.secondary)

@@ -110,6 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         HotKeys.register()
         control.start()
+        tickets.messages.start()
 
         if !AX.isTrusted { AX.requestTrust() }
 
