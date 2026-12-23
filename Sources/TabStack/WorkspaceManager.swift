@@ -26,6 +26,11 @@ struct AppTab: Identifiable, Codable, Equatable {
     /// The window is also a tab in other workspaces (a chat app you want everywhere). Such
     /// tabs may re-bind to the same window after a restart instead of competing for it.
     var shared: Bool?
+    /// When TabStack closed this window to free memory (its workspace sat idle); the window
+    /// is reopened from `reopen` when the workspace is shown again. Seconds since 1970.
+    var slept: Double?
+    /// Why the window stays open (only hidden) when its idle workspace is put to sleep.
+    var keptAwake: String?
 
     init(bundleID: String, name: String, title: String? = nil, windowID: CGWindowID? = nil) {
         self.id = UUID()
@@ -35,7 +40,7 @@ struct AppTab: Identifiable, Codable, Equatable {
         self.windowID = windowID
     }
 
-    enum CodingKeys: String, CodingKey { case id, bundleID, name, customName, title, windowID, reopen, pairedWith, shared }
+    enum CodingKeys: String, CodingKey { case id, bundleID, name, customName, title, windowID, reopen, pairedWith, shared, slept, keptAwake }
 
     /// Also reads tabs saved by the app-level version (no id / window fields).
     init(from decoder: Decoder) throws {
@@ -49,6 +54,8 @@ struct AppTab: Identifiable, Codable, Equatable {
         reopen = try c.decodeIfPresent(Reopen.self, forKey: .reopen)
         pairedWith = try c.decodeIfPresent(UUID.self, forKey: .pairedWith)
         shared = try c.decodeIfPresent(Bool.self, forKey: .shared)
+        slept = try c.decodeIfPresent(Double.self, forKey: .slept)
+        keptAwake = try c.decodeIfPresent(String.self, forKey: .keptAwake)
     }
 
     /// Identity is the tab, not its changing title.
@@ -77,6 +84,10 @@ struct Workspace: Identifiable, Codable, Equatable {
     /// Claude Code session (local_…) Claude showed when this workspace was last left, shown
     /// again on return; nil until then (a session is picked by project folder).
     var claudeSession: String?
+    /// When its windows were last taken off screen (seconds since 1970); idle time counts from here.
+    var leftAt: Double?
+    /// Whether it is put to sleep when idle; nil = the default (yes, unless pinned).
+    var sleeps: Bool?
 }
 
 /// Which workspaces the sidebar shows: only a few are kept at hand, the rest stay saved and
@@ -213,6 +224,8 @@ final class WorkspaceManager: ObservableObject {
 
     init() {
         load()
+        // Workspaces on screen never sleep; undo a sleep interrupted by a quit or crash.
+        _ = wake(currentWorkspaceID)
         refreshRunning()
         refreshLiveWindows()
         observeWorkspace()
@@ -681,13 +694,13 @@ final class WorkspaceManager: ObservableObject {
 
     /// The workspace whose windows are actually on screen; differs from
     /// `currentWorkspaceID` while a switch waits to be applied.
-    private var shownWorkspaceID: UUID?
+    private(set) var shownWorkspaceID: UUID?
     /// Apps of the workspaces passed through since the windows last changed.
     private var settleLeaving: Set<String> = []
     private var settleSwapped = false
     private var settleToken = 0
     /// The tab a waiting switch will show; nil when no switch waits.
-    private var settleTarget: UUID??
+    private(set) var settleTarget: UUID??
 
     /// Switches workspace; `tabID` picks the tab to show there instead of the last one used.
     /// The sidebar moves at once; the windows follow once the user stops switching, unless
@@ -764,10 +777,12 @@ final class WorkspaceManager: ObservableObject {
         settleToken += 1
         let id = currentWorkspaceID
         if let shown = shownWorkspaceID, shown != id {
+            update(shown) { $0.leftAt = Date().timeIntervalSince1970 }
             rememberClaudeSession(leaving: shown)
             after(1) { [weak self] in self?.snapshotBrowsers() }
         }
         shownWorkspaceID = id
+        let woke = wake(id)
         let ws = currentWorkspace
         let target = ws.tabs.first(where: { $0.id == wanted })
             ?? ws.tabs.first(where: { $0.id == ws.lastTabID }) ?? ws.tabs.first
@@ -781,8 +796,9 @@ final class WorkspaceManager: ObservableObject {
         settleLeaving = []
         if let target {
             select(target, alsoHide: leaving)
-            if UserDefaults.standard.object(forKey: "restoreOnSwitch") as? Bool ?? true {
-                after(0.6) { [weak self] in self?.restoreMissingWindows(in: id, except: target.id) }
+            // Windows put to sleep come back whatever the setting: closing them was ours.
+            if !woke.isEmpty || UserDefaults.standard.object(forKey: "restoreOnSwitch") as? Bool ?? true {
+                after(0.6) { [weak self] in self?.restoreMissingWindows(in: id, except: target.id, including: woke) }
             }
         } else {
             // Empty workspace: nothing to show, just put the old set away.
@@ -890,7 +906,7 @@ final class WorkspaceManager: ObservableObject {
 
     /// Restores in flight: windows the app had before (anything else is new) and when to
     /// give up. `background` restores hide their app once the window is bound.
-    private var restoring: [UUID: (before: Set<CGWindowID>, until: Date, wasRunning: Bool, background: Bool)] = [:]
+    var restoring: [UUID: (before: Set<CGWindowID>, until: Date, wasRunning: Bool, background: Bool)] = [:]
 
     func isRestorable(_ tab: AppTab) -> Bool { !(tab.reopen?.isEmpty ?? true) }
 
@@ -1050,14 +1066,16 @@ final class WorkspaceManager: ObservableObject {
 
     /// Brings back every missing window of a workspace (e.g. after a restart), one after
     /// another so new windows can be told apart.
-    func restoreMissingWindows(in workspaceID: UUID, except skip: UUID? = nil) {
+    /// `including` lists tabs to bring back even when they are terminals (windows TabStack
+    /// itself closed to free memory).
+    func restoreMissingWindows(in workspaceID: UUID, except skip: UUID? = nil, including: Set<UUID> = []) {
         guard AX.isTrusted, let ws = workspaces.first(where: { $0.id == workspaceID }) else { return }
         bindUnboundTabs()
         let missing = ws.tabs.filter { tab in
             tab.id != skip && !isBound(tab) && restoring[tab.id] == nil
                 // Terminals are not brought back in the background; clicking the tab opens a
                 // fresh one in its folder.
-                && tab.bundleID != Self.terminalBundle
+                && (tab.bundleID != Self.terminalBundle || including.contains(tab.id))
                 && (isRestorable(tab) || !runningIDs.contains(tab.bundleID))
         }
         for (i, tab) in missing.enumerated() {
@@ -1080,7 +1098,7 @@ final class WorkspaceManager: ObservableObject {
         refreshLiveWindows()
         // Tabs that remember a title go first, so they get their own window back.
         let unbound = allTabs.filter {
-            !isBound($0) && runningIDs.contains($0.bundleID)
+            !isBound($0) && runningIDs.contains($0.bundleID) && $0.slept == nil
                 && !(terminalSweep != nil && $0.bundleID == Self.terminalBundle)
         }
             .sorted { ($0.title?.isEmpty == false ? 0 : 1) < ($1.title?.isEmpty == false ? 0 : 1) }
@@ -1140,7 +1158,7 @@ final class WorkspaceManager: ObservableObject {
     /// The scripted browser window behind an AX window. Chrome's AX title is the active
     /// tab's title plus extras (" - Google Chrome – <profile>", tab group), so it matches
     /// by prefix; the longest title wins.
-    private func browserEntry(forWindowTitle axTitle: String,
+    func browserEntry(forWindowTitle axTitle: String,
                               in cache: [(title: String, urls: [String])]) -> (title: String, urls: [String])? {
         if let hit = cache.filter({ !$0.title.isEmpty && axTitle.hasPrefix($0.title) })
             .max(by: { $0.title.count < $1.title.count }) { return hit }
@@ -1990,6 +2008,7 @@ final class WorkspaceManager: ObservableObject {
         refreshTitles()
         recheckFocus()
         if tickCount % 5 == 1 { captureRecipes() }
+        if tickCount % 30 == 0 { sleepIdleWorkspaces() }
         if tickCount % 3 == 0, Displays.dockReservationIsStale {
             Displays.repairDockReservation { [weak self] in self?.layoutChanged() }
         }
@@ -2099,7 +2118,7 @@ final class WorkspaceManager: ObservableObject {
         terminalSwept = true
     }
 
-    private func save() {
+    func save() {
         if let data = try? JSONEncoder().encode(workspaces) {
             UserDefaults.standard.set(data, forKey: Keys.workspaces)
         }
@@ -2343,6 +2362,10 @@ final class WorkspaceManager: ObservableObject {
     /// Moves a workspace's open windows into a display's content area (used when two
     /// displays trade workspaces), raising the selected one.
     private func gather(_ workspaceID: UUID, onto display: DisplayKey, raise tabID: UUID? = nil, except skip: UUID? = nil) {
+        let woke = wake(workspaceID)
+        if !woke.isEmpty {
+            after(0.6) { [weak self] in self?.restoreMissingWindows(in: workspaceID, including: woke) }
+        }
         guard AX.isTrusted, let ws = workspaces.first(where: { $0.id == workspaceID }) else { return }
         var top: AXUIElement?
         for bundleID in Set(ws.tabs.map(\.bundleID)) {

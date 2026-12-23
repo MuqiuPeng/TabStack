@@ -196,6 +196,20 @@ private struct WorkspaceDetail: View {
                             set: { manager.setPinned(workspaceID, $0) }))
                             .toggleStyle(.checkbox)
                             .font(.caption)
+                        Toggle("闲置时休眠（关闭窗口释放内存）", isOn: Binding(
+                            get: { manager.sleepsWhenIdle(ws) },
+                            set: { manager.setSleepsWhenIdle(workspaceID, $0) }))
+                            .toggleStyle(.checkbox)
+                            .font(.caption)
+                            .help("闲置超过设定时间后，关闭这个工作区里能恢复的窗口，切回来时重新打开。固定的工作区默认不休眠。")
+                        if manager.canSleep(ws) {
+                            Button("现在休眠") { manager.sleep(workspaceID) }
+                                .font(.caption)
+                        } else if manager.isAsleep(ws) {
+                            Label("已休眠，切换过去时恢复", systemImage: "moon.zzz.fill")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
                     }
                 }
 
@@ -305,6 +319,8 @@ private struct TabSettingsRow: View {
             state = "窗口已关闭，下次使用时重新绑定"
         }
         var text = "\(tab.name) · \(state)"
+        if tab.slept != nil { text += " · 已休眠" }
+        else if let why = tab.keptAwake { text += " · 休眠时保留：\(why)" }
         if manager.isBound(tab), let summary = tab.reopen?.summary { text += " · 重启后可恢复：\(summary)" }
         return text
     }
@@ -316,6 +332,8 @@ private struct GeneralSettings: View {
     @ObservedObject var manager: WorkspaceManager
     @AppStorage("switchAnimation") private var curtain = true
     @AppStorage("restoreOnSwitch") private var restoreOnSwitch = true
+    @AppStorage(WorkspaceSleep.enabledKey) private var sleepEnabled = true
+    @AppStorage(WorkspaceSleep.minutesKey) private var sleepMinutes = 30.0
     @AppStorage("syncClaudeSession") private var syncClaudeSession = true
     @AppStorage(SmartLabels.enabledKey) private var smartLabels = true
     @AppStorage(WorkspaceManager.onlyThisWorkspaceKey) private var onlyThisWorkspace = true
@@ -392,6 +410,15 @@ private struct GeneralSettings: View {
             Section("恢复") {
                 Toggle("切换工作区时自动恢复缺失的窗口", isOn: $restoreOnSwitch)
                 Text("TabStack 会记住每个窗口怎么重新打开：VS Code 记项目文件夹，Chrome 记所有标签页网址，文档窗口记文件。重启后会先认回已经自动恢复的窗口，真正缺失的才重新打开。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
+            Section("休眠") {
+                Toggle("闲置的工作区自动休眠", isOn: $sleepEnabled)
+                Stepper("离开 \(Int(sleepMinutes)) 分钟后休眠", value: $sleepMinutes, in: 5...480, step: 5)
+                    .disabled(!sleepEnabled)
+                Text("隐藏的窗口仍然占着内存。工作区闲置到设定时间后，TabStack 先把每个窗口怎么重新打开记到磁盘上（VS Code 记项目文件夹，浏览器记所有标签页、当前标签和账号，终端和 Finder 记文件夹），再关掉这些窗口；切回这个工作区时按记录重新打开。有未保存修改的窗口、终端里有程序在运行的窗口、其他工作区也在用的窗口和不认识的应用不会被关闭，只隐藏，标签上会标出原因。固定的工作区默认不休眠，可以在工作区设置里单独打开或关闭。")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }

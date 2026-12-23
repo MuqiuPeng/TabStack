@@ -124,6 +124,13 @@ final class ControlCommands {
             case "open_window": try openWindow(p, done)
             case "update_tab": done(.success(try updateTab(p)))
             case "remove_tab": done(.success(try removeTab(p)))
+            case "sleep_workspace":
+                let ws = try workspace(p["workspace"])
+                guard ws.id != m.currentWorkspaceID, m.otherDisplay(showing: ws.id) == nil else {
+                    throw Failure("“\(ws.name)” is on screen; only a workspace off screen can sleep")
+                }
+                let r = m.sleep(ws.id)
+                done(.success(["closed": r.released, "keptOpen": r.kept.map { ["tab": $0.name, "reason": $0.reason] }]))
             case "restore_workspace":
                 let ws = try workspace(p["workspace"])
                 m.restoreMissingWindows(in: ws.id)
@@ -195,11 +202,15 @@ final class ControlCommands {
             d["side"] = m.primary(of: t).id == t.id ? "left" : "right"
         }
         if let title = t.title { d["windowTitle"] = title }
+        if t.slept != nil { d["asleep"] = true }
+        if let why = t.keptAwake { d["keptOpenWhenAsleep"] = why }
         if let r = t.reopen, !r.isEmpty {
             var rd: [String: Any] = [:]
             if let f = r.folder { rd["folder"] = f }
             if let u = r.urls { rd["urls"] = u }
             if let doc = r.document { rd["document"] = doc }
+            if let profile = r.profile { rd["profile"] = profile }
+            if let active = r.activeTab { rd["activeTab"] = active }
             d["reopen"] = rd
         }
         return d

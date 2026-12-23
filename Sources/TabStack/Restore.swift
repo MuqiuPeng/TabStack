@@ -8,8 +8,14 @@ struct Reopen: Codable, Equatable {
     var folder: String?
     /// Every tab of a browser window, in order.
     var urls: [String]?
-    /// File shown by a document window (from the window's AXDocument).
+    /// File shown by a document window (from the window's AXDocument); a terminal's or
+    /// Finder window's folder.
     var document: String?
+    /// Chromium profile directory ("Default", "Profile 1", …) the browser window belongs to;
+    /// nil when the browser has a single profile.
+    var profile: String?
+    /// 1-based index of the browser window's active tab.
+    var activeTab: Int?
 
     var isEmpty: Bool { folder == nil && (urls ?? []).isEmpty && document == nil }
 
@@ -159,6 +165,23 @@ enum Restore {
             return true
         }
         if let urls = reopen.urls, !urls.isEmpty, let name = AppKind.browserNames[bundleID] {
+            let active = reopen.activeTab.flatMap { $0 > 1 && $0 <= urls.count ? $0 : nil }
+            if let profile = reopen.profile {
+                // Only the command line picks a profile; AppleScript opens in the last used one.
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+                p.arguments = ["-na", appURL.path, "--args", "--new-window", "--profile-directory=\(profile)"] + urls
+                guard (try? p.run()) != nil else { return false }
+                if let active {
+                    // The new window is the browser's front one once it has opened.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                        var error: NSDictionary?
+                        NSAppleScript(source: "tell application \"\(name)\" to set active tab index of window 1 to \(active)")?
+                            .executeAndReturnError(&error)
+                    }
+                }
+                return true
+            }
             let quoted = urls.map { "\"" + $0.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
             let rest = quoted.dropFirst().map { "tell w to make new tab with properties {URL:\($0)}" }.joined(separator: "\n")
             let source = """
@@ -166,6 +189,7 @@ enum Restore {
                 set w to make new window
                 set URL of active tab of w to \(quoted[0])
                 \(rest)
+                \(active.map { "set active tab index of w to \($0)" } ?? "")
                 \(activate ? "activate" : "")
             end tell
             """

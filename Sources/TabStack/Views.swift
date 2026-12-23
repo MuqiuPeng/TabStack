@@ -352,6 +352,7 @@ struct TabButton: View {
                         .transition(.scale(scale: 0.3, anchor: .center).combined(with: .opacity))
                 }
             }
+            .overlay(alignment: .bottomTrailing) { SleepMark(manager: manager, tab: tab).offset(x: -6, y: label == nil ? -8 : -18) }
             .overlay(alignment: .leading) {
                 if selected {
                     Capsule().fill(Color.accentColor)
@@ -454,8 +455,41 @@ struct TabButton: View {
             if manager.isRestorable(tab) { text += "（窗口未打开，点击恢复）" }
             else if manager.runningIDs.contains(tab.bundleID) && tab.windowID != nil { text += "（窗口已关闭，点击重新绑定）" }
         }
+        if tab.slept != nil { text += "（已休眠，点击重新打开）" }
+        else if let why = SleepMark.reason(manager, tab) { text += "（休眠时不会关闭：\(why)）" }
         if index < 9 { text += "   ⌥⌘\(index + 1)" }
         return text
+    }
+}
+
+/// Small corner mark on a tab: the window was closed by workspace sleep (moon), or it is
+/// kept open when its workspace sleeps (hover for why).
+struct SleepMark: View {
+    @ObservedObject var manager: WorkspaceManager
+    let tab: AppTab
+
+    /// The reason worth showing: only while sleep applies to the tab's workspace.
+    static func reason(_ manager: WorkspaceManager, _ tab: AppTab) -> String? {
+        guard let why = tab.keptAwake, WorkspaceSleep.enabled,
+              let ws = manager.workspaces.first(where: { $0.tabs.contains { $0.id == tab.id } }),
+              manager.sleepsWhenIdle(ws) else { return nil }
+        return why
+    }
+
+    var body: some View {
+        if tab.slept != nil {
+            mark("moon.zzz.fill", .secondary).help("已休眠：窗口已关闭，点击时重新打开")
+        } else if let why = Self.reason(manager, tab) {
+            mark("moon.circle", .orange).help("休眠时不会关闭：\(why)")
+        }
+    }
+
+    private func mark(_ symbol: String, _ color: Color) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 8, weight: .semibold))
+            .foregroundColor(color)
+            .padding(1.5)
+            .background(Circle().fill(Color(nsColor: .windowBackgroundColor)))
     }
 }
 
@@ -774,6 +808,7 @@ private struct WorkspaceColumn: View {
                         .interpolation(.high)
                         .frame(width: 30, height: 30)
                         .opacity(manager.isAvailable(tab) ? 1 : 0.45)
+                        .overlay(alignment: .bottomTrailing) { SleepMark(manager: manager, tab: tab).offset(x: 3, y: 3) }
                         .frame(width: 44, height: 38)
                         .background(
                             RoundedRectangle(cornerRadius: 8)
