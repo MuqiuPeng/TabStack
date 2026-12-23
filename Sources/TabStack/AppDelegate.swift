@@ -80,7 +80,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.flashWorkspaceList()
             case .toggleSidebar: self.toggleSidebar()
             case .cycleTab(let offset):
-                if let tab = self.manager.cycleTab(offset) {
+                // The slid-out sidebar already shows the tab, so the HUD is only the fallback.
+                if let tab = self.manager.cycleTab(offset), !self.peekForTabSwitch() {
                     HUD.shared.show(title: tab.displayName,
                                     subtitle: tab.displayName == tab.name ? nil : tab.name,
                                     icon: self.manager.icon(for: tab.bundleID))
@@ -224,6 +225,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         p.backgroundColor = .clear
         p.hasShadow = true
         p.contentView = NSHostingView(rootView: SidebarRoot(manager: manager).environment(\.sidebarDisplay, display))
+        p.contentView?.wantsLayer = true // slides run on its layer
         p.onMouseDown = { [weak self] in self?.manager.focusDisplay(display) }
         return p
     }
@@ -261,10 +263,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let frame = dockedFrame(d) { p.setFrame(frame, display: true) }
             if wantsVisible(d) {
                 shownPanels.insert(d)
-                p.alphaValue = 1
-                p.orderFrontRegardless()
+                showNow(p, display: d)
             } else if !shownPanels.contains(d) {
-                p.orderOut(nil)
+                hideNow(p, display: d)
             }
         }
     }
@@ -289,6 +290,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         scheduleCollapse(after: 1.4)
     }
+
+    /// ⌃⌥↑ / ⌃⌥↓: with auto-hide on, slides the sidebar out so the tab list shows where
+    /// you landed. Each press restarts the wait; it goes once the pointer is not on it.
+    /// Returns whether the sidebar slid out.
+    private func peekForTabSwitch() -> Bool {
+        guard autoHide, !fullScreenInFront else { return false }
+        reveal(manager.focusedDisplay, grace: Self.tabPeekGrace)
+        return shownPanels.contains(manager.focusedDisplay)
+    }
+
+    /// How long a sidebar slid out by ⌃⌥↑ / ⌃⌥↓ stays, matching the workspace list's flash.
+    private static let tabPeekGrace: TimeInterval = 1.4
 
     private func scheduleCollapse(after seconds: TimeInterval) {
         collapseWork?.cancel()
@@ -510,40 +523,85 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         applyVisibility(animated: true)
     }
 
-    private func slide(_ panel: NSPanel, display: DisplayKey, docked: NSRect, visible: Bool, animated: Bool) {
-        // Reduce Motion: fade in place instead of sliding.
-        let away = Motion.reduce ? docked : docked.offsetBy(dx: -(docked.width + Self.floatInset + 2), dy: 0)
+    /// Bumped by every slide, so a finished slide that was overtaken leaves the panel alone.
+    private var slideTokens: [DisplayKey: Int] = [:]
+    private static let slideKey = "sidebarSlide"
 
-        guard animated else {
-            if visible { panel.setFrame(docked, display: true); panel.alphaValue = 1; panel.orderFrontRegardless() }
-            else { panel.orderOut(nil) }
+    /// Slides a sidebar in from / out to the left screen edge. The window stays at its docked
+    /// frame and Core Animation moves and fades its content: the render server runs that, so
+    /// it stays smooth while the main thread is busy. (A window-frame animation is stepped on
+    /// the main thread, and froze mid-slide when ⌃⌥↑/↓ raised windows ~0.1 s into it.)
+    /// Reduce Motion: fade in place.
+    private func slide(_ panel: NSPanel, display: DisplayKey, docked: NSRect, visible: Bool, animated: Bool) {
+        let token = slideTokens[display, default: 0] + 1
+        slideTokens[display] = token
+        guard animated, let content = panel.contentView, let layer = content.layer else {
+            if visible { panel.setFrame(docked, display: true); showNow(panel, display: display) }
+            else { hideNow(panel, display: display) }
             return
         }
+        let away: CGFloat = Motion.reduce ? 0 : -(docked.width + Self.floatInset + 2)
 
-        if visible {
-            if !panel.isVisible {
-                panel.setFrame(away, display: true)
-                panel.alphaValue = 0
-                panel.orderFrontRegardless()
-            }
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = Motion.sidebarIn
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.3, 1) // soft ease-out
-                panel.animator().setFrame(docked, display: true)
-                panel.animator().alphaValue = 1
-            }
-        } else {
-            NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = Motion.sidebarOut
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
-                panel.animator().setFrame(away, display: true)
-                panel.animator().alphaValue = 0
-            }, completionHandler: { [weak self] in
-                guard let self, !self.shownPanels.contains(display) else { return }
-                panel.orderOut(nil)
-                panel.setFrame(docked, display: false)
-                panel.alphaValue = 1
-            })
+        // Start from where the content is on screen, so a slide under way turns around smoothly.
+        let wasVisible = panel.isVisible
+        let now = layer.presentation()
+        let fromX = wasVisible ? (now?.value(forKeyPath: "transform.translation.x") as? CGFloat ?? 0) : away
+        let fromOpacity = wasVisible ? (now?.opacity ?? 1) : 0
+        layer.removeAnimation(forKey: Self.slideKey)
+
+        // The window server draws the shadow from the content's last resting place and can't
+        // follow it as it moves, so the shadow is off while it does.
+        panel.hasShadow = false
+        // The resting state is set first, with the animation on top of it: a hidden panel
+        // rests transparent, so ordering it front never flashes it at its docked place.
+        content.alphaValue = visible ? 1 : 0
+        if !wasVisible {
+            panel.setFrame(docked, display: true)
+            panel.alphaValue = 1
+            panel.orderFrontRegardless()
         }
+
+        let move = CABasicAnimation(keyPath: "transform.translation.x")
+        move.fromValue = fromX
+        move.toValue = visible ? 0 : away
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = fromOpacity
+        fade.toValue = visible ? 1 : 0
+        let group = CAAnimationGroup()
+        group.animations = [move, fade]
+        group.duration = visible ? Motion.sidebarIn : Motion.sidebarOut
+        group.timingFunction = visible
+            ? CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.3, 1) // soft ease-out
+            : CAMediaTimingFunction(name: .easeIn)
+
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self, weak panel] in
+            guard let self, let panel, self.slideTokens[display] == token else { return }
+            if !visible { panel.orderOut(nil) }
+            panel.hasShadow = true
+            panel.invalidateShadow()
+        }
+        layer.add(group, forKey: Self.slideKey)
+        CATransaction.commit()
+    }
+
+    /// Shows a sidebar at once, ending any slide.
+    private func showNow(_ panel: NSPanel, display: DisplayKey) {
+        slideTokens[display, default: 0] += 1
+        panel.contentView?.layer?.removeAnimation(forKey: Self.slideKey)
+        panel.contentView?.alphaValue = 1
+        panel.alphaValue = 1
+        panel.hasShadow = true
+        panel.orderFrontRegardless()
+        panel.invalidateShadow()
+    }
+
+    /// Hides a sidebar at once. It rests transparent, so the next slide-in doesn't flash it.
+    private func hideNow(_ panel: NSPanel, display: DisplayKey) {
+        slideTokens[display, default: 0] += 1
+        panel.contentView?.layer?.removeAnimation(forKey: Self.slideKey)
+        panel.contentView?.alphaValue = 0
+        panel.hasShadow = true
+        panel.orderOut(nil)
     }
 }
