@@ -428,6 +428,8 @@ final class WorkspaceManager: ObservableObject {
 
     private func performSwitch(to tab: AppTab, alsoHide: [String]) {
         guard currentID == primary(of: tab).id else { return } // superseded by a newer switch
+        // At full speed before they have to draw, not only once they are shown.
+        for id in onlyThisWorkspace ? Set(tabs.map(\.bundleID)).union([tab.bundleID]) : [tab.bundleID] { throttle.release(id) }
         if onlyThisWorkspace {
             showWholeWorkspace { [weak self] in self?.finishSwitch(to: tab, alsoHide: alsoHide) }
         } else {
@@ -1733,6 +1735,8 @@ final class WorkspaceManager: ObservableObject {
 
     /// Short labels for long window titles (on-device model).
     let smartLabels = SmartLabels()
+    /// Slows chosen apps down while they are hidden.
+    let throttle = AppThrottle()
 
     /// Redraws labels, e.g. after the smart-label setting changed.
     func refreshLabels() { objectWillChange.send() }
@@ -1769,12 +1773,14 @@ final class WorkspaceManager: ObservableObject {
         }
         nc.addObserver(forName: NSWorkspace.didUnhideApplicationNotification, object: nil, queue: .main) { [weak self] note in
             guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            if let id = app.bundleIdentifier { self?.throttle.release(id) }
             self?.cameBackUnasked(app)
         }
         // ⌘Tab / Dock switches arrive as app activations; clicks between windows of the
         // same app arrive through the WindowWatcher. Both end up in handleFocus.
         nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
             guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            if let id = app.bundleIdentifier { self?.throttle.release(id) }
             self?.handleFocus(pid: app.processIdentifier, activation: true)
         }
     }
@@ -1993,6 +1999,7 @@ final class WorkspaceManager: ObservableObject {
     private func tick() {
         tickCount += 1
         refreshRunning()
+        throttle.tick()
         let t = AX.isTrusted
         if t != trusted {
             trusted = t

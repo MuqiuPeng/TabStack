@@ -423,6 +423,8 @@ private struct GeneralSettings: View {
                     .foregroundColor(.secondary)
             }
 
+            ThrottleSettings(manager: manager, throttle: manager.throttle)
+
             Section("权限") {
                 HStack {
                     Label(manager.trusted ? "已获得辅助功能权限" : "未获得辅助功能权限",
@@ -445,6 +447,47 @@ private struct GeneralSettings: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+private struct ThrottleSettings: View {
+    let manager: WorkspaceManager
+    @ObservedObject var throttle: AppThrottle
+
+    /// Apps in some workspace that are not chosen yet, by name.
+    private var candidates: [(id: String, name: String)] {
+        Dictionary(manager.allTabs.map { ($0.bundleID, $0.name) }, uniquingKeysWith: { a, _ in a })
+            .filter { !throttle.apps.contains($0.key) }
+            .map { (id: $0.key, name: $0.value) }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    private func name(_ id: String) -> String {
+        if let tab = manager.allTabs.first(where: { $0.bundleID == id }) { return tab.name }
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return id }
+        return FileManager.default.displayName(atPath: url.path)
+    }
+
+    var body: some View {
+        Section("隐藏时降速") {
+            ForEach(throttle.apps, id: \.self) { id in
+                HStack {
+                    Image(nsImage: manager.icon(for: id)).resizable().frame(width: 20, height: 20)
+                    Text(name(id))
+                    Spacer()
+                    Button("移除") { throttle.setEnabled(id, false) }
+                }
+            }
+            Menu("添加应用…") {
+                ForEach(candidates, id: \.id) { app in
+                    Button(app.name) { throttle.setEnabled(app.id, true) }
+                }
+            }
+            .disabled(candidates.isEmpty)
+            Text("有些应用（比如 QQ）隐藏后还会在后台全速重画界面，让风扇一直转。加到这里的应用隐藏 5 秒后会切到系统的后台模式，只用能效核；切回来时立即恢复。降速期间消息提醒和文件传输可能变慢。正在播放声音或通话的应用不会降速（需要 macOS 14.2 以上）。")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
     }
 }
 
