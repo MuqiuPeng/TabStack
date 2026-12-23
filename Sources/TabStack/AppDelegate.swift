@@ -230,7 +230,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The sidebar's place on a display: the left edge of its visible area. With auto-hide
     /// it floats like the Dock: a little off the edge, with a small gap above and below.
     private func dockedFrame(_ display: DisplayKey) -> NSRect? {
-        guard let vf = Displays.screen(display)?.visibleFrame else { return nil }
+        guard let vf = Displays.screen(display).map(Displays.usableFrame) else { return nil }
         guard autoHide else {
             return NSRect(x: vf.minX, y: vf.minY, width: Layout.sidebarWidth, height: vf.height)
         }

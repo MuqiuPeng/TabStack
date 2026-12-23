@@ -1204,13 +1204,13 @@ final class WorkspaceManager: ObservableObject {
         place(tab)
     }
 
-    /// The area windows are fitted into: the screen's visible frame (no menu bar / Dock)
+    /// The area windows are fitted into: the screen's usable frame (no menu bar / Dock)
     /// minus the sidebar when it is shown.
     private var contentFrameCocoa: NSRect? { contentFrame(on: focusedDisplay) }
 
     func contentFrame(on display: DisplayKey) -> NSRect? {
         guard let screen = Displays.screen(display) ?? NSScreen.screens.first else { return nil }
-        var frame = screen.visibleFrame
+        var frame = Displays.usableFrame(screen)
         if sidebarShown {
             frame.origin.x += Layout.sidebarWidth
             frame.size.width -= Layout.sidebarWidth
@@ -1990,6 +1990,9 @@ final class WorkspaceManager: ObservableObject {
         refreshTitles()
         recheckFocus()
         if tickCount % 5 == 1 { captureRecipes() }
+        if tickCount % 3 == 0, Displays.dockReservationIsStale {
+            Displays.repairDockReservation { [weak self] in self?.layoutChanged() }
+        }
         let b = AX.dockBadges()
         if b != badges { badges = b }
     }
