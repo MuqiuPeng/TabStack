@@ -1,12 +1,12 @@
 ---
 id: T-0014
 title: 窗口进入原生全屏后工作区跟丢该窗口，切回时按 Reopen 配方新开窗口
-status: review
+status: done
 priority: P1
 type: bug
 labels: [fullscreen, rebind]
 created: 2026-11-24T01:10+11:00
-updated: 2026-11-24T01:29+11:00
+updated: 2026-12-04T17:26+11:00
 created_by: local_ab31746c-041c-4267-837b-8da23617733d
 session: local_ab31746c-041c-4267-837b-8da23617733d
 depends_on: []
@@ -31,3 +31,4 @@ files: [Sources/TabStack/WorkspaceManager.swift, Sources/TabStack/AX.swift, Sour
 - 2026-11-24 01:29 · local_ab31746c · 改动（未提交）：1) WorkspaceManager.resolve：tab 的窗口仍存在且在某个 Space 上时，按 id 找元素（AX.window），找不到返回新的 .outOfReach，绝不重绑或重开；被 app 关闭但保留的 ordered-out 窗口没有 Space，仍走原来的重绑/重开。2) place()：全屏窗口不调尺寸，但 AX.raise + activate，切到它所在的 Space；.outOfReach 先重试约 2 秒，仍不行就只激活 app。3) showWholeWorkspace 不再最小化别的工作区的全屏窗口（会把窗口踢出全屏）。4) AX.windowsIncludingHidden：扫描上限改成自适应（至少 2000，越过最后一个有效元素 1000），并新增 wanted 参数，被缓存成 unresolved 的目标 id 也会重新查找（窗口进入全屏的动画期间可能暂时查不到）。
 - 2026-11-24 01:29 · local_ab31746c · 真机实测（build.sh 编译并重启，测试用 FS测试A/B 两个临时工作区，测完已删除并关掉测试窗口）：Chrome（绿色按钮和 AXFullScreen 两种方式）和 TextEdit 全屏后，切到 B 再切回 A 都回到原全屏 Space，窗口数不变；A 内两个全屏 tab 互相切换正常；B 里也有 Chrome 时，全屏窗口不会被最小化；在全屏 Space 上直接切走正常；用 ⌃→ 滑到全屏 Space 时自动跟到 A；退出全屏后 tab 仍绑在原窗口并被放回内容区；当前 tab 处于全屏时重启 TabStack 不再新开窗口；微信（隐藏后会销毁 AX 元素）切换正常。修复前的旧版本第一次复现时一次切换开出了 3 个 Chrome 窗口，加日志后没再复现；修复后存活的窗口不会再走重开，所以没再深查。
 - 2026-11-24 01:29 · local_ab31746c · 状态 → 待验收 — 已修复并在真机上验证 Chrome 和 TextEdit 两种窗口，改动在 AX.swift 和 WorkspaceManager.swift，尚未提交。遗留问题另开了工单：T-0015（重开的浏览器窗口开到别的账号）、T-0016（同标题窗口互相串配方）、T-0017（多显示器 / Split View / 其他桌面等场景未验证）。
+- 2026-12-04 17:26 · user · 状态 → 已完成

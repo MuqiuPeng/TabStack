@@ -1,12 +1,12 @@
 ---
 id: T-0006
 title: 重启后窗口 id 被复用，tab 错绑到其他应用的窗口
-status: review
+status: done
 priority: P1
 type: bug
 labels: [restore, restart]
 created: 2026-11-10T00:30+11:00
-updated: 2026-11-10T00:35+11:00
+updated: 2026-11-10T08:22+11:00
 created_by: local_b791c3a6-453c-446f-ac97-5ad082ad2dcc
 session: local_b791c3a6-453c-446f-ac97-5ad082ad2dcc
 depends_on: []
@@ -25,3 +25,4 @@ files: [Sources/TabStack/WorkspaceManager.swift]
 - 2026-11-10 00:30 · local_b791c3a6 · 创建
 - 2026-11-10 00:30 · local_b791c3a6 · 状态 → 进行中, 认领会话 → local_b791c3a6-453c-446f-ac97-5ad082ad2dcc — 认领
 - 2026-11-10 00:35 · local_b791c3a6 · 状态 → 待验收 — 已完成（未提交）：isBound 校验窗口归属应用；按 kern.boottime 检测重启，把旧窗口 id 打上 stale 位（保留共享分组）；重新识别分两轮，先标题（忽略终端尺寸）后指纹，目录指纹有歧义时不绑定。实测：三个错绑在 103 的 Terminal tab 变为未绑定；模拟重启后 81 个 tab 中 76 个自动重新绑定，剩下 5 个是没恢复的 Chrome 窗口。
+- 2026-11-10 08:22 · user · 状态 → 已完成

@@ -6,7 +6,7 @@ priority: P2
 type: bug
 labels: [restore, browser]
 created: 2026-11-24T01:29+11:00
-updated: 2026-11-24T01:29+11:00
+updated: 2026-12-04T21:26+11:00
 created_by: local_ab31746c-041c-4267-837b-8da23617733d
 session:
 depends_on: []
@@ -25,3 +25,6 @@ files: [Sources/TabStack/Restore.swift, Sources/TabStack/WorkspaceManager.swift]
 
 ## 日志
 - 2026-11-24 01:29 · local_ab31746c · 创建
+- 2026-12-04 21:26 · local_03a83a20 · 状态 → 进行中, 认领会话 → local_03a83a20-230a-4695-8083-07a329adb757 — 认领
+- 2026-12-04 21:26 · local_03a83a20 · T-0029 给 Reopen 加了 profile / activeTab，Restore.perform 有 profile 时用 open -na --profile-directory 重开；目前只有休眠路径会写入 profile，captureRecipes 仍不记账号。
+- 2026-12-04 21:26 · local_03a83a20 · 状态 → 待办, 认领会话 → 无 — 只是记一笔相关进展，不在本会话处理，退回 todo。

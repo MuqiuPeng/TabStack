@@ -1,12 +1,12 @@
 ---
 id: T-0007
 title: 重启后不恢复 Terminal：关闭系统自动拉起的 Terminal 窗口
-status: review
+status: done
 priority: P2
 type: feature
 labels: [restore, restart, terminal]
 created: 2026-11-10T00:30+11:00
-updated: 2026-11-10T01:04+11:00
+updated: 2026-11-10T08:22+11:00
 created_by: local_b791c3a6-453c-446f-ac97-5ad082ad2dcc
 session: local_b791c3a6-453c-446f-ac97-5ad082ad2dcc
 depends_on: [T-0006]
@@ -30,3 +30,4 @@ files: [Sources/TabStack/Restore.swift, Sources/TabStack/WorkspaceManager.swift]
 - 2026-11-10 01:02 · local_b791c3a6 · 标题 → 重启后不恢复 Terminal：关闭系统自动拉起的 Terminal 窗口 — 按你的要求改了范围：Terminal 不再恢复；重启后系统拉起的 Terminal 窗口一律关闭；Terminal tab 只在点击时按目录开新窗口，不在后台自动恢复。
 - 2026-11-10 01:02 · local_b791c3a6 · 状态 → 进行中, 认领会话 → local_b791c3a6-453c-446f-ac97-5ad082ad2dcc — 认领
 - 2026-11-10 01:04 · local_b791c3a6 · 状态 → 待验收 — 已实现（未提交）：检测到重启且在开机 5 分钟内启动时，关闭开机 3 分钟内被系统拉起的 Terminal 的窗口（只关它启动后 20 秒内已有的窗口，2 分钟后停止）；清理期间 Terminal tab 不自动绑定；后台恢复跳过 Terminal tab，点击时才按目录开新窗口。已验证普通重启 TabStack 不会关任何终端（13 个前后一致）；关闭逻辑需要下次真实重启验证。
+- 2026-11-10 08:22 · user · 状态 → 已完成
