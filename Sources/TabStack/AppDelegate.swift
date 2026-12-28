@@ -80,6 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.flashWorkspaceList()
             case .toggleSidebar: self.toggleSidebar()
             case .cycleTab(let offset):
+                if self.pickFromStack(offset) { return }
                 // The slid-out sidebar already shows the tab, so the HUD is only the fallback.
                 if let tab = self.manager.cycleTab(offset), !self.peekForTabSwitch() {
                     HUD.shared.show(title: tab.displayName,
@@ -95,7 +96,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .closeWindow:
                 self.manager.closeFocusedWindow()
             case .chats:
-                self.toggleChatGroup()
+                self.toggleCommonStack()
+            case .commonBack:
+                self.endStackKeys()
+                self.manager.commonOpen = false
+                if !self.manager.toggleLastCommon() {
+                    HUD.shared.show(title: "还没有打开过常用窗口", subtitle: "按 ⌃⌥S，再按 ↑ / ↓ 选一个")
+                }
             case .commonBrowser:
                 self.manager.toggleCommonBrowser()
             case .quickAdd:
@@ -306,25 +313,79 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return shownPanels.contains(manager.focusedDisplay)
     }
 
-    /// ⌃⌥S: unfolds / folds the chat group, sliding an auto-hidden sidebar out to show it.
-    /// No window changes; clicking an app there shows it.
-    private func toggleChatGroup() {
-        guard !manager.chatTabs.isEmpty else {
-            HUD.shared.show(title: "还没有社交窗口", subtitle: "在侧边栏右键微信等标签，选“设为常用窗口”")
+    /// ⌃⌥S: unfolds / folds the common windows, sliding an auto-hidden sidebar out to show it.
+    /// No window changes; clicking an app there, or picking it with ↑ / ↓, shows it.
+    private func toggleCommonStack() {
+        guard !manager.common.isEmpty else {
+            HUD.shared.show(title: "还没有常用窗口", subtitle: "在侧边栏右键微信等标签，选“设为常用窗口”")
             return
         }
         if autoHide, !fullScreenInFront {
             // Folded together with the sidebar (see applyVisibility).
-            if revealed != nil, manager.chatsOpen { conceal(); return }
-            manager.chatsOpen = true
+            if revealed != nil, manager.commonOpen { endStackKeys(); conceal(); return }
+            manager.commonOpen = true
+            startStackKeys()
             reveal(manager.focusedDisplay, grace: Self.peekGrace)
             return
         }
         guard shownPanels.contains(manager.focusedDisplay) else {
-            HUD.shared.show(title: "侧边栏没有显示", subtitle: "社交软件在侧边栏底部")
+            // No stack to see (full screen, hidden sidebar): the HUD names the pick instead.
+            manager.commonOpen = true
+            startStackKeys()
+            HUD.shared.show(title: "常用窗口", subtitle: "按住 ⌃⌥，按 ↑ / ↓ 选择，松开打开")
             return
         }
-        manager.chatsOpen.toggle()
+        manager.commonOpen.toggle()
+        if manager.commonOpen { startStackKeys() } else { endStackKeys() }
+    }
+
+    /// Runs while ⌃⌥ are held after ⌃⌥S or a pick, to notice them being let go.
+    private var stackKeysTimer: Timer?
+    /// Until then ⌃⌥↑ / ⌃⌥↓ pick from the stack even though the keys were let go after ⌃⌥S.
+    private var stackKeysUntil = Date.distantPast
+
+    private func startStackKeys() {
+        stackKeysUntil = Date().addingTimeInterval(Self.peekGrace)
+        guard stackKeysTimer == nil else { return }
+        let t = Timer(timeInterval: 0.03, repeats: true) { [weak self] _ in self?.checkStackKeys() }
+        RunLoop.main.add(t, forMode: .common)
+        stackKeysTimer = t
+    }
+
+    private func checkStackKeys() {
+        if NSEvent.modifierFlags.isSuperset(of: [.control, .option]) {
+            stackKeysUntil = Date().addingTimeInterval(Self.peekGrace)
+            if revealed != nil { lastWanted = max(lastWanted, stackKeysUntil) }
+            return
+        }
+        stackKeysTimer?.invalidate()
+        stackKeysTimer = nil
+        if let tab = manager.takeCommonPick() {
+            stackKeysUntil = .distantPast
+            manager.commonOpen = false
+            if revealed != nil { lastWanted = Date() }
+            if manager.selectedCommonID(on: manager.focusedDisplay) != tab.id { manager.showCommon(tab) }
+        } else if !shownPanels.contains(manager.focusedDisplay) {
+            manager.commonOpen = false
+        }
+    }
+
+    private func endStackKeys() {
+        stackKeysTimer?.invalidate()
+        stackKeysTimer = nil
+        stackKeysUntil = .distantPast
+        _ = manager.takeCommonPick()
+    }
+
+    /// ⌃⌥↑ / ⌃⌥↓ right after ⌃⌥S: moves the pick instead of switching tabs. The window shows
+    /// when ⌃⌥ are let go, so passing over the others does not open them.
+    private func pickFromStack(_ offset: Int) -> Bool {
+        guard manager.commonOpen, Date() < stackKeysUntil, let tab = manager.pickCommon(offset) else { return false }
+        startStackKeys()
+        if !shownPanels.contains(manager.focusedDisplay) {
+            HUD.shared.show(title: tab.displayName, icon: manager.icon(for: tab.bundleID))
+        }
+        return true
     }
 
     /// How long a sidebar slid out by ⌃⌥↑ / ⌃⌥↓ stays, matching the workspace list's flash.
@@ -427,11 +488,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard visible != shownPanels.contains(d), let docked = dockedFrame(d) else { continue }
             if visible { shownPanels.insert(d) } else {
                 shownPanels.remove(d)
-                // An auto-hidden sidebar comes back with the chats folded; fold them once
-                // it is out of sight.
+                // An auto-hidden sidebar comes back with the common windows folded; fold
+                // them once it is out of sight.
                 if autoHide {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                        if let self, self.revealed == nil { self.manager.chatsOpen = false }
+                        if let self, self.revealed == nil { self.manager.commonOpen = false }
                     }
                 }
                 if manager.expanded, d == manager.focusedDisplay { collapseList(animated: false) }

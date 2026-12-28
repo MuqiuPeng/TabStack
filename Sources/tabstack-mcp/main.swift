@@ -103,7 +103,7 @@ let tools: [[String: Any]] = [
         "closeWindow": ["type": "boolean", "description": "Also close the window (default false)."],
      ], required: ["tab"])],
     ["name": "list_common_windows",
-     "description": "List the common windows: windows kept outside the workspaces and reachable from all of them (chat apps, which form one group, and e.g. one browser window), with unread badges and which one is showing.",
+     "description": "List the common windows: windows kept outside the workspaces and reachable from all of them (chat apps and e.g. one browser window), with unread badges and which one is showing.",
      "annotations": ["readOnlyHint": true],
      "inputSchema": schema([:])],
     ["name": "add_common_window",
@@ -111,7 +111,6 @@ let tools: [[String: Any]] = [
      "inputSchema": schema([
         "windowID": ["type": "integer"],
         "name": ["type": "string", "description": "Label."],
-        "chat": ["type": "boolean", "description": "Put it in the chat group (default: decided by the app)."],
      ], required: ["windowID"])],
     ["name": "remove_common_window",
      "description": "Stop keeping a window as a common window (it stays open), optionally adding it to a workspace.",

@@ -197,7 +197,6 @@ final class ControlCommands {
 
     private func describeCommon(_ t: AppTab) -> [String: Any] {
         var d = describe(t)
-        d["chat"] = m.isChat(t)
         d["showing"] = m.commonID == t.id
         if let b = m.badge(for: t) { d["unread"] = b }
         return d
@@ -218,7 +217,6 @@ final class ControlCommands {
         guard let source else { throw Failure("no open window \(raw); call list_windows") }
         let t = m.makeCommon(source)
         if let name = p["name"] as? String { m.renameTab(t.id, to: name) }
-        if let chat = p["chat"] as? Bool { m.setChat(t, chat) }
         return describeCommon(m.common.first { $0.id == t.id } ?? t)
     }
 
