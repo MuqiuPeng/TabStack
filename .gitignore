@@ -3,3 +3,6 @@ build/
 .swiftpm/
 .DS_Store
 dist/
+
+# TicketDeck tickets: internal notes, kept on this Mac only
+/.tickets/
